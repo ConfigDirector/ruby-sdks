@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - When ConfigDirector refuses a request for values and its answer repeats the server SDK key written as JSON with
-  `/` escaped as `\/`, or a line or paragraph separator escaped as ` ` or ` `, the error the client logs
+  `/` escaped as `\/`, or a line or paragraph separator escaped as `\u2028` or `\u2029`, the error the client logs
   shows `[the server SDK key]` in its place again. With json 3.2.0 or later installed, the key appeared in the log
   as the answer wrote it.
 

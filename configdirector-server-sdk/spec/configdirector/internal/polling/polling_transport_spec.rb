@@ -792,7 +792,7 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
   it "replaces the server SDK key written as JSON with its line and paragraph separators escaped in a refusal" do
     answer_the_first_poll_of_a_new_transport(
       status: 401, body: '{"error":"The key server\\u2028sdk\\u2029key is unknown"}',
-      server_sdk_key: "server sdk key"
+      server_sdk_key: "server\u2028sdk\u2029key"
     )
 
     expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
