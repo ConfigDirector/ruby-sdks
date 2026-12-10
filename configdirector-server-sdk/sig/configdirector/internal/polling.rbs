@@ -22,6 +22,7 @@ module ConfigDirector
 
       module RefusalDetail
         MAXIMUM_BYTES: Integer
+        ESCAPES_THAT_SCRIPT_SAFE_JSON_ADDS: Hash[String, String]
 
         def self.of: (String answer_body, server_sdk_key_to_hide: String) -> String
 

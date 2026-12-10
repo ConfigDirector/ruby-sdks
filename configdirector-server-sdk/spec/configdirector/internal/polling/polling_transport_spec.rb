@@ -789,6 +789,18 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     )
   end
 
+  it "replaces the server SDK key written as JSON with its line and paragraph separators escaped in a refusal" do
+    answer_the_first_poll_of_a_new_transport(
+      status: 401, body: '{"error":"The key server\\u2028sdk\\u2029key is unknown"}',
+      server_sdk_key: "server sdk key"
+    )
+
+    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
+      'Connection failed with status: 401 ({"error":"The key [the server SDK key] is unknown"}). ' \
+      "This is an unrecoverable error, retry attempts will be ignored."
+    )
+  end
+
   it "replaces a server SDK key given with space around it where the body of a refusal repeats it without" do
     answer_the_first_poll_of_a_new_transport(
       status: 401, body: 'The key server/sdk"key is unknown', server_sdk_key: " server/sdk\"key\n"

@@ -7,8 +7,9 @@ module ConfigDirector
     module Polling
       module RefusalDetail
         MAXIMUM_BYTES = 1_024
+        ESCAPES_THAT_SCRIPT_SAFE_JSON_ADDS = { "/" => "\\/", "\u2028" => "\\u2028", "\u2029" => "\\u2029" }.freeze
 
-        private_constant :MAXIMUM_BYTES
+        private_constant :MAXIMUM_BYTES, :ESCAPES_THAT_SCRIPT_SAFE_JSON_ADDS
 
         def self.of(answer_body, server_sdk_key_to_hide:)
           detail = written_forms_of(server_sdk_key_to_hide).reduce(answer_body) do |text, written_form|
@@ -21,11 +22,14 @@ module ConfigDirector
 
         def self.written_forms_of(server_sdk_key)
           key_without_the_space_around_it = server_sdk_key.strip
+          key_written_as_json = JSON.generate(key_without_the_space_around_it)[1...-1].to_s
           [
             server_sdk_key,
             key_without_the_space_around_it,
-            JSON.generate(key_without_the_space_around_it)[1...-1].to_s,
-            JSON.generate(key_without_the_space_around_it, script_safe: true)[1...-1].to_s
+            key_written_as_json,
+            key_written_as_json.gsub(
+              Regexp.union(ESCAPES_THAT_SCRIPT_SAFE_JSON_ADDS.keys), ESCAPES_THAT_SCRIPT_SAFE_JSON_ADDS
+            )
           ]
         end
 
