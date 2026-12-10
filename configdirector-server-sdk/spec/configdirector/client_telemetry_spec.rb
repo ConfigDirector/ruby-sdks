@@ -105,7 +105,7 @@ RSpec.describe "A client's telemetry" do
       event = events_in(report_sent_by_closing(client)).first
 
       expect(event).to include(
-        "type" => "json", "requestedType" => "Hash", "defaultValue" => { "valueId" => "2nSU077zdp6QUP84OcTEOx" },
+        "type" => "json", "requestedType" => "Hash", "defaultValue" => { "valueId" => "0YR7a6dHMOrfQMVZuTLhRh" },
         "evaluatedValue" => { "valueId" => "value-json-greeting" }, "evaluatedValueId" => "value-json-greeting"
       )
       expect(event.fetch("defaultValue").fetch("valueId").length).to eq(22)
@@ -123,7 +123,7 @@ RSpec.describe "A client's telemetry" do
       client.get_value("malformed-json-config", { "greeting" => "hi" })
 
       expect(events_in(report_sent_by_closing(client)).first).to include(
-        "evaluatedValue" => { "valueId" => "2nSU077zdp6QUP84OcTEOx" }, "usedDefault" => true,
+        "evaluatedValue" => { "valueId" => "0YR7a6dHMOrfQMVZuTLhRh" }, "usedDefault" => true,
         "evaluationReason" => "invalid-json"
       )
     end
@@ -132,7 +132,7 @@ RSpec.describe "A client's telemetry" do
       client.get_value("json-value-config", "abc")
 
       expect(events_in(report_sent_by_closing(client)).first).to include(
-        "type" => "json", "requestedType" => "String", "defaultValue" => { "valueId" => "3JEr89u1fHkS1ecgN9MQmS" },
+        "type" => "json", "requestedType" => "String", "defaultValue" => { "valueId" => "2m6EwNmprUvpCX8kd2Pok7" },
         "evaluatedValue" => { "valueId" => "value-json-greeting" }
       )
     end
@@ -147,10 +147,10 @@ RSpec.describe "A client's telemetry" do
     end
 
     it "pads a value ID with zeros to 22 characters" do
-      client.get_value("no-such-config", { "n" => 5 })
+      client.get_value("no-such-config", { "n" => 3 })
 
       expect(events_in(report_sent_by_closing(client)).first.fetch("defaultValue")).to eq(
-        "valueId" => "0XcE3kA5nRwHO59ozjgAoQ"
+        "valueId" => "0cpv22OdcEt1FX9pacV5fc"
       )
     end
 
@@ -191,8 +191,8 @@ RSpec.describe "A client's telemetry" do
       client.get_value("no-such-config", "x" * 501)
 
       expect(events_in(report_sent_by_closing(client)).first).to include(
-        "defaultValue" => { "valueId" => "1msimcF2S2uAnyUbYhc3eb" },
-        "evaluatedValue" => { "valueId" => "1msimcF2S2uAnyUbYhc3eb" }
+        "defaultValue" => { "valueId" => "4FB9GqFYlJpiNV2OdEgKTo" },
+        "evaluatedValue" => { "valueId" => "4FB9GqFYlJpiNV2OdEgKTo" }
       )
     end
 
