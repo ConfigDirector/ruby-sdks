@@ -12,6 +12,7 @@ module ConfigDirector
         def initialize
           @counts_by_kind_sample = {}
           @count_beyond_the_sample_limit = 0
+          @counts_by_size_limit_reason = {}
           @counted_since = nil
         end
 
@@ -22,6 +23,11 @@ module ConfigDirector
           elsif @counts_by_kind_sample.size < DISTINCT_KIND_SAMPLE_LIMIT then count_new(kind_sample)
           else count_beyond_the_sample_limit
           end
+        end
+
+        def count_over_a_size_limit(reason, now)
+          @counted_since ||= now
+          @counts_by_size_limit_reason[reason] = @counts_by_size_limit_reason.fetch(reason, 0) + 1
         end
 
         def wire_entries_taken_for_a_report(now)
@@ -36,6 +42,7 @@ module ConfigDirector
         def discard
           @counts_by_kind_sample = {}
           @count_beyond_the_sample_limit = 0
+          @counts_by_size_limit_reason = {}
           @counted_since = nil
         end
 
@@ -63,6 +70,7 @@ module ConfigDirector
           unless @count_beyond_the_sample_limit.zero?
             counts_by_wire_event[wire_event_of(nil)] = @count_beyond_the_sample_limit
           end
+          @counts_by_size_limit_reason.each { |reason, count| counts_by_wire_event[{ reason: reason }] = count }
 
           counts_by_wire_event
         end

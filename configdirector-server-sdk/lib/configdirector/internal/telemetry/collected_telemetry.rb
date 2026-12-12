@@ -19,6 +19,7 @@ module ConfigDirector
           @evaluations_limit = (event_queue_limit * SHARE_OF_THE_EVENT_QUEUE_FOR_EVALUATIONS).ceil
           @captured_contexts_limit = (event_queue_limit * SHARE_OF_THE_EVENT_QUEUE_FOR_CAPTURED_CONTEXTS).floor
           @invalid_context_submissions = InvalidContextSubmissions.new
+          @size_limit_passed_by_context = ObjectSpace::WeakMap.new
           @tracked_event_queue = TrackedEventQueue.new
           @collecting_process_id = Process.pid
           discard_the_queued_events
@@ -27,7 +28,7 @@ module ConfigDirector
         def add_evaluation(evaluated_read)
           leave_to_the_parent_process_what_it_collected
           reported_context = ReportedContext.of(evaluated_read.evaluation.context)
-          capture(reported_context) unless reported_context.nil?
+          capture_or_count_over_a_size_limit(reported_context) unless reported_context.nil?
           @evaluations_collected_since ||= Time.now
           @evaluations << ReportedEvaluation.of(evaluated_read)
           return unless @evaluations.length > @evaluations_limit
@@ -83,6 +84,22 @@ module ConfigDirector
           @collecting_process_id = Process.pid
           discard_the_queued_events
           @invalid_context_submissions.discard
+        end
+
+        def capture_or_count_over_a_size_limit(reported_context)
+          passed_size_limit = size_limit_passed_by(reported_context)
+          if passed_size_limit.nil?
+            capture(reported_context)
+          else
+            @invalid_context_submissions.count_over_a_size_limit(passed_size_limit, Time.now)
+          end
+        end
+
+        def size_limit_passed_by(reported_context)
+          context = reported_context.context
+          return @size_limit_passed_by_context[context] if @size_limit_passed_by_context.key?(context)
+
+          @size_limit_passed_by_context[context] = reported_context.first_size_limit_passed
         end
 
         def capture(reported_context)

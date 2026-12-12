@@ -12,6 +12,10 @@ module ConfigDirector
 
       type tracked_event_admission = AdmittedTrackedEvent | DroppedTrackedEvent
 
+      type context_size_limit_reason = "identifier-too-long" | "name-too-long" | "traits-too-large"
+
+      type bounded_telemetry_report_outcome = :whole | :entries_left_out
+
       type tracked_event_warning = :name_outside_the_character_limit
                                  | :value_not_a_finite_number
                                  | :details_not_reportable
@@ -65,7 +69,7 @@ module ConfigDirector
       module CompactJsonText
         MOST_LEVELS_WRITTEN: Integer
 
-        def self.of: (untyped value) -> String
+        def self.of: (untyped value, ?inside: Array[Array[untyped] | Hash[untyped, untyped]]) -> String
 
         def self.number_javascript_holds?: (Integer | Float number) -> bool
 
@@ -124,6 +128,9 @@ module ConfigDirector
 
       class ReportedContext < Data
         KIND_OF_A_CONTEXT_WITHOUT_ONE: String
+        IDENTIFIER_MAXIMUM_CHARACTERS: Integer
+        NAME_MAXIMUM_CHARACTERS: Integer
+        TRAITS_MAXIMUM_JSON_BYTES: Integer
 
         attr_reader kind: String
         attr_reader identifier: String
@@ -134,6 +141,14 @@ module ConfigDirector
         def self.of: (Context? context) -> ReportedContext?
 
         def wire_context: () -> Hash[Symbol, untyped]
+
+        def first_size_limit_passed: () -> context_size_limit_reason?
+
+        private
+
+        def more_characters_than?: (Integer maximum_characters, String? text) -> bool
+
+        def more_json_bytes_than?: (Integer maximum_bytes, Hash[String, untyped]? traits) -> bool
       end
 
       class ReportedEvaluation < Data
@@ -176,11 +191,14 @@ module ConfigDirector
 
         @counts_by_kind_sample: Hash[String, Integer]
         @count_beyond_the_sample_limit: Integer
+        @counts_by_size_limit_reason: Hash[context_size_limit_reason, Integer]
         @counted_since: Time?
 
         def initialize: () -> void
 
         def count: (String kind_sample, Time now) -> invalid_context_recording
+
+        def count_over_a_size_limit: (context_size_limit_reason reason, Time now) -> void
 
         def wire_entries_taken_for_a_report: (Time now) -> Array[wire_event]
 
@@ -367,6 +385,7 @@ module ConfigDirector
         @evaluations_limit: Integer
         @captured_contexts_limit: Integer
         @invalid_context_submissions: InvalidContextSubmissions
+        @size_limit_passed_by_context: ObjectSpace::WeakMap[Context, context_size_limit_reason?]
         @tracked_event_queue: TrackedEventQueue
         @collecting_process_id: Integer
         @evaluations: Array[ReportedEvaluation]
@@ -393,7 +412,104 @@ module ConfigDirector
 
         def leave_to_the_parent_process_what_it_collected: () -> void
 
+        def capture_or_count_over_a_size_limit: (ReportedContext reported_context) -> void
+
+        def size_limit_passed_by: (ReportedContext reported_context) -> context_size_limit_reason?
+
         def capture: (ReportedContext reported_context) -> void
+      end
+
+      class BoundedTelemetryReport < Data
+        attr_reader outcome: bounded_telemetry_report_outcome
+        attr_reader body: String
+        attr_reader evaluations_left_out: Integer
+        attr_reader captured_contexts_left_out: Integer
+
+        def self.new: (
+          outcome: bounded_telemetry_report_outcome,
+          body: String,
+          evaluations_left_out: Integer,
+          captured_contexts_left_out: Integer
+        ) -> instance
+
+        def self.of: (body: String, evaluations_left_out: Integer, captured_contexts_left_out: Integer) -> BoundedTelemetryReport
+      end
+
+      class TelemetryReportSizeLimit
+        LIMIT_BYTES: Integer
+
+        class FittingPrefix
+          ENTRY_SEPARATOR_BYTES: Integer
+
+          @bytes: Integer
+          @entry_texts: Array[String]
+
+          attr_reader entry_texts: Array[String]
+          attr_reader bytes: Integer
+
+          def initialize: () -> void
+
+          def bytes_with: (String entry_text) -> Integer
+
+          def add: (String entry_text) -> void
+        end
+
+        @wire_report: Hash[Symbol, untyped]
+        @evaluations: Array[wire_event]
+        @captured_contexts: Array[Hash[Symbol, untyped]]
+        @evaluations_dropped_by_the_queue: Integer
+        @captured_contexts_dropped_by_the_queue: Integer
+        @bytes_around_the_counts: Integer
+
+        def self.bounded_report_of: (Hash[Symbol, untyped] wire_report) -> BoundedTelemetryReport
+
+        private def self.new: (Hash[Symbol, untyped] wire_report) -> instance
+
+        def initialize: (Hash[Symbol, untyped] wire_report) -> void
+
+        def bounded_report: () -> BoundedTelemetryReport
+
+        private
+
+        def bytes_around_the_counts: () -> Integer
+
+        def evaluations_fitting_without_captured_contexts: () -> FittingPrefix
+
+        def captured_contexts_fitting_after: (FittingPrefix evaluations_fitting) -> FittingPrefix
+
+        def longest_prefix_fitting: (
+          Symbol report_member,
+          Array[Hash[Symbol, untyped]] entries,
+          Array[Integer] events_stood_for
+        ) { (Integer events_left_out) -> Integer } -> FittingPrefix
+
+        def bounded_report_holding: (
+          FittingPrefix evaluations_fitting,
+          Integer evaluations_left_out,
+          FittingPrefix captured_contexts_fitting
+        ) -> BoundedTelemetryReport
+
+        def body_holding: (
+          FittingPrefix evaluations_fitting,
+          Integer evaluations_left_out,
+          FittingPrefix captured_contexts_fitting,
+          Integer captured_contexts_left_out
+        ) -> String
+
+        def written_entries_of: (FittingPrefix prefix) -> Array[WrittenJson]
+
+        def report_holding: (
+          Array[untyped] evaluations,
+          Array[untyped] captured_contexts,
+          Integer evaluations_dropped,
+          Integer captured_contexts_dropped
+        ) -> Hash[Symbol, untyped]
+
+        def evaluations_dropped_with: (Integer evaluations_left_out) -> Integer
+
+        def captured_contexts_dropped_with: (Integer captured_contexts_left_out) -> Integer
+
+        def digits_of: (Integer count) -> Integer
       end
 
       class ReportTiming < Data
@@ -442,13 +558,13 @@ module ConfigDirector
           seconds_a_report_may_take: seconds
         ) -> void
 
-        def answer_to: (TelemetryReport report) -> ReportAnswer
+        def bounded_report_of: (TelemetryReport report) -> BoundedTelemetryReport
+
+        def answer_to: (BoundedTelemetryReport bounded_report) -> ReportAnswer
 
         private
 
         def answer_before: (Connection::RequestDeadline deadline, Net::HTTP::Post json_post) -> ReportAnswer
-
-        def json_post_of: (TelemetryReport report) -> Net::HTTP::Post
 
         def response_to: (Net::HTTP::Post json_post, Connection::RequestDeadline deadline) -> Net::HTTPResponse
       end
@@ -456,6 +572,7 @@ module ConfigDirector
       class EventReporter
         WHAT_FOLLOWS_BY_ANSWER_KIND: Hash[Symbol, Symbol]
         LOG_BY_ANSWER_KIND: Hash[Symbol, ^(Logging::ClientLog log, ReportAnswer answer) -> void]
+        LOG_BY_BOUNDED_REPORT_OUTCOME: Hash[Symbol, ^(Logging::ClientLog log, BoundedTelemetryReport bounded_report) -> void]
 
         @endpoint: TelemetryEndpoint
         @log: Logging::ClientLog

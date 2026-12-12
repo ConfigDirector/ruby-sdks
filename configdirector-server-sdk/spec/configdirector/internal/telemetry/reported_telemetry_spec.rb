@@ -466,6 +466,28 @@ RSpec.describe ConfigDirector::Internal::Telemetry::ReportedTelemetry do
     end
   end
 
+  describe "a context over a size limit" do
+    def invalid_context_events_in(telemetry_request)
+      telemetry_request.json.fetch("aggregatedEvents").fetch("invalidContext").map { |entry| entry.fetch("event") }
+    end
+
+    it "is counted in the next report only" do
+      telemetry = telemetry_reporting
+      context_with_a_long_identifier = ConfigDirector::Context.new(id: "7" * 257)
+      telemetry.record_evaluation(read_of("read-in-the-first-report", context: context_with_a_long_identifier))
+      telemetry.start_reporting
+      first_request = sdk_server.next_telemetry_request
+      first_request.answer(status: 204)
+      telemetry.record_evaluation(read_of("read-in-the-next-report"))
+
+      second_request = sdk_server.next_telemetry_request
+
+      expect(invalid_context_events_in(first_request)).to eq([{ "reason" => "identifier-too-long" }])
+      expect(config_keys_reported_in(second_request)).to eq(["read-in-the-next-report"])
+      expect(invalid_context_events_in(second_request)).to eq([])
+    end
+  end
+
   describe "a tracked event warning" do
     let(:name_warning) do
       "A tracked event was not reported because its name does not have 1 to 150 characters. " \

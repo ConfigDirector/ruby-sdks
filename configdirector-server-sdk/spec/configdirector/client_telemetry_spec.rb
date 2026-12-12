@@ -383,6 +383,130 @@ RSpec.describe "A client's telemetry" do
     end
   end
 
+  describe "of a context over a size limit" do
+    before { client.init }
+
+    def pro_plan_traits_of_json_bytes(bytes)
+      note_bytes = bytes - '{"plan":"pro","note":""}'.bytesize
+      { plan: "pro", note: ("x" * (note_bytes % 2)) + ("é" * (note_bytes / 2)) }
+    end
+
+    it "captures a context at the identifier, name and traits size limits whole" do
+      identifier = "é" * 256
+      name = "ñ" * 256
+      traits = pro_plan_traits_of_json_bytes(65_536)
+      context = ConfigDirector::Context.new(id: identifier, name: name, traits: traits)
+      client.get_value("day-of-the-week-config", "Sunday", context)
+
+      report = report_sent_by_closing(client)
+
+      expect(captured_contexts_in(report)).to eq(
+        [
+          {
+            "id" => identifier, "kind" => "user", "name" => name,
+            "traits" => { "plan" => "pro", "note" => traits[:note] }
+          }
+        ]
+      )
+      expect(invalid_contexts_in(report)).to eq([])
+    end
+
+    it "counts an identifier given as binary text in the UTF-8 characters it is reported with" do
+      client.get_value("day-of-the-week-config", "Sunday", ConfigDirector::Context.new(id: ("é" * 256).b))
+
+      report = report_sent_by_closing(client)
+
+      expect(captured_contexts_in(report)).to eq([{ "id" => "é" * 256, "kind" => "user" }])
+      expect(invalid_contexts_in(report)).to eq([])
+    end
+
+    it "keeps the context it captured and counts a later context of the same identifier over a size limit" do
+      captured_context = ConfigDirector::Context.new(id: "user-1", traits: { plan: "pro" })
+      client.get_value("day-of-the-week-config", "Sunday", captured_context)
+      larger_context = ConfigDirector::Context.new(id: "user-1", traits: pro_plan_traits_of_json_bytes(65_537))
+      2.times { client.get_value("day-of-the-week-config", "Sunday", larger_context) }
+
+      report = report_sent_by_closing(client)
+
+      expect(captured_contexts_in(report)).to eq(
+        [{ "id" => "user-1", "kind" => "user", "traits" => { "plan" => "pro" } }]
+      )
+      expect(invalid_contexts_in(report)).to contain_exactly(
+        include("count" => 2, "event" => { "reason" => "traits-too-large" })
+      )
+    end
+
+    it "counts a context over the identifier, name and traits size limits as identifier-too-long" do
+      traits = pro_plan_traits_of_json_bytes(65_537)
+      context = ConfigDirector::Context.new(id: "7" * 257, name: "n" * 257, traits: traits)
+      client.get_value("day-of-the-week-config", "Sunday", context)
+
+      expect(invalid_contexts_in(report_sent_by_closing(client))).to contain_exactly(
+        include("count" => 1, "event" => { "reason" => "identifier-too-long" })
+      )
+    end
+
+    it "counts a context over the name and traits size limits as name-too-long" do
+      traits = pro_plan_traits_of_json_bytes(65_537)
+      context = ConfigDirector::Context.new(id: "user-1", name: "n" * 257, traits: traits)
+      client.get_value("day-of-the-week-config", "Sunday", context)
+
+      expect(invalid_contexts_in(report_sent_by_closing(client))).to contain_exactly(
+        include("count" => 1, "event" => { "reason" => "name-too-long" })
+      )
+    end
+
+    it "evaluates with a context whose identifier has 257 characters, leaves it out and counts each read" do
+      identifier = "7" * 257
+      context = ConfigDirector::Context.new(id: identifier, traits: { plan: "pro" })
+      days = Array.new(2) { client.get_value("day-of-the-week-config", "Sunday", context) }
+
+      report = report_sent_by_closing(client)
+
+      expect(days).to eq(%w[Tuesday Tuesday])
+      expect(captured_contexts_in(report)).to eq([])
+      expect(invalid_contexts_in(report)).to contain_exactly(
+        include("count" => 2, "event" => { "reason" => "identifier-too-long" })
+      )
+      expect(evaluations_in(report)).to contain_exactly(
+        include(
+          "count" => 2, "event" => include("contextId" => identifier, "evaluatedValue" => { "value" => "Tuesday" })
+        )
+      )
+      expect(report.fetch("droppedEvents")).to eq("evaluatedConfig" => 0, "capturedContexts" => 0)
+      expect(logger.messages_at(:warn) + logger.messages_at(:error)).to eq([])
+    end
+
+    it "evaluates with a context whose name has 257 characters, leaves it out and counts it as name-too-long" do
+      context = ConfigDirector::Context.new(id: "user-1", name: "n" * 257, traits: { plan: "pro" })
+      day = client.get_value("day-of-the-week-config", "Sunday", context)
+
+      report = report_sent_by_closing(client)
+
+      expect(day).to eq("Tuesday")
+      expect(captured_contexts_in(report)).to eq([])
+      expect(invalid_contexts_in(report)).to contain_exactly(
+        include("count" => 1, "event" => { "reason" => "name-too-long" })
+      )
+      expect(events_in(report).first).to include("contextId" => "user-1", "evaluatedValue" => { "value" => "Tuesday" })
+    end
+
+    it "evaluates with a context whose traits are 65,537 bytes of JSON, leaves it out and counts it as " \
+       "traits-too-large" do
+      context = ConfigDirector::Context.new(id: "user-1", traits: pro_plan_traits_of_json_bytes(65_537))
+      day = client.get_value("day-of-the-week-config", "Sunday", context)
+
+      report = report_sent_by_closing(client)
+
+      expect(day).to eq("Tuesday")
+      expect(captured_contexts_in(report)).to eq([])
+      expect(invalid_contexts_in(report)).to contain_exactly(
+        include("count" => 1, "event" => { "reason" => "traits-too-large" })
+      )
+      expect(events_in(report).first).to include("contextId" => "user-1", "evaluatedValue" => { "value" => "Tuesday" })
+    end
+  end
+
   describe "of a context with an invalid kind" do
     before { client.init }
 
@@ -458,6 +582,75 @@ RSpec.describe "A client's telemetry" do
       expect(identifiers_captured.length).to eq(30)
       expect(identifiers_captured.first).to eq("user-2")
       expect(identifiers_captured.last).to eq("user-31")
+    end
+  end
+
+  describe "at the telemetry report size limit" do
+    let(:client) do
+      client_of_the_sample_configs(
+        logger: logger, telemetry: ConfigDirector::TelemetryOptions.new(event_queue_limit: 100_000)
+      )
+    end
+
+    let(:largest_value) { "あ" * 500 }
+    let(:largest_traits) { { note: "a" * (65_536 - '{"note":""}'.bytesize) } }
+    let(:largest_details) { { note: "d" * (1_024 - '{"note":""}'.bytesize) } }
+
+    before { client.init }
+
+    def context_at_the_size_limits(number)
+      ConfigDirector::Context.new(id: number.to_s.rjust(256, "0"), name: "n" * 256, traits: largest_traits)
+    end
+
+    it "sends a body of at most 10,485,760 bytes when the queues hold the largest entries at an event queue limit of " \
+       "100,000, keeping every tracked event and counting what it left out" do
+      1_000.times { |number| client.track("checkout-#{number}", details: largest_details) }
+      30_000.times { |number| client.get_value("config-#{number}", largest_value, context_at_the_size_limits(number)) }
+      (30_000...70_000).each { |number| client.get_value("config-#{number}", largest_value) }
+
+      client.close
+      request = sdk_server.next_telemetry_request(within: 0)
+
+      report = request.json
+      evaluations_sent = evaluations_in(report).length
+      expect(request.body.bytesize).to be_between(10_000_000, 10_485_760)
+      expect(report.fetch("discreteEvents").fetch("trackedEvents").length).to eq(1_000)
+      expect(report.fetch("discreteEvents").fetch("trackedEvents").last.fetch("details")).to eq(
+        "note" => largest_details[:note]
+      )
+      expect(captured_contexts_in(report)).to eq([])
+      expect(evaluations_sent).to be_positive
+      expect(events_in(report).last.fetch("key")).to eq("config-#{evaluations_sent - 1}")
+      expect(events_in(report).first.fetch("evaluatedValue")).to eq("value" => largest_value)
+      expect(report.fetch("droppedEvents")).to eq(
+        "evaluatedConfig" => 70_000 - evaluations_sent, "capturedContexts" => 30_000
+      )
+      expect(logger.messages_at(:warn)).to eq(
+        [
+          "[EventReporter] The telemetry report reached the telemetry report size limit of 10485760 bytes. " \
+          "#{70_000 - evaluations_sent} evaluations and 30000 captured contexts were not reported."
+        ]
+      )
+    end
+
+    it "leaves an aggregated entry out whole and counts the evaluations it stood for" do
+      3_500.times { |number| client.get_value("config-#{number}", largest_value) }
+      5.times { client.get_value("config-1", largest_value) }
+      2.times { client.get_value("config-last", largest_value) }
+      client.get_value("config-a", largest_value, ConfigDirector::Context.new(id: "user-a"))
+
+      client.close
+      request = sdk_server.next_telemetry_request(within: 0)
+
+      report = request.json
+      keys_sent = events_in(report).map { |event| event.fetch("key") }
+      expect(request.body.bytesize).to be <= 10_485_760
+      expect(keys_sent).not_to include("config-last", "config-a")
+      expect(evaluations_in(report)[1].fetch("count")).to eq(6)
+      expect(report.fetch("droppedEvents")).to eq(
+        "evaluatedConfig" => 3_508 - keys_sent.length - 5, "capturedContexts" => 1
+      )
+      expect(logger.messages_at(:warn).length).to eq(1)
     end
   end
 

@@ -8,8 +8,8 @@ module ConfigDirector
       module CompactJsonText
         MOST_LEVELS_WRITTEN = 100
 
-        def self.of(value)
-          text_inside(value, [])
+        def self.of(value, inside: [])
+          text_inside(value, inside)
         end
 
         def self.text_inside(value, containers_around_it)

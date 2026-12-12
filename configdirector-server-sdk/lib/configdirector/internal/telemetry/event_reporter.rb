@@ -28,7 +28,18 @@ module ConfigDirector
           end
         }.freeze
 
-        private_constant :WHAT_FOLLOWS_BY_ANSWER_KIND, :LOG_BY_ANSWER_KIND
+        LOG_BY_BOUNDED_REPORT_OUTCOME = {
+          whole: ->(_log, _bounded_report) {},
+          entries_left_out: lambda do |log, bounded_report|
+            log.warn(
+              "The telemetry report reached the telemetry report size limit of " \
+              "#{TelemetryReportSizeLimit::LIMIT_BYTES} bytes. #{bounded_report.evaluations_left_out} evaluations " \
+              "and #{bounded_report.captured_contexts_left_out} captured contexts were not reported."
+            )
+          end
+        }.freeze
+
+        private_constant :WHAT_FOLLOWS_BY_ANSWER_KIND, :LOG_BY_ANSWER_KIND, :LOG_BY_BOUNDED_REPORT_OUTCOME
 
         def initialize(endpoint, logger)
           @endpoint = endpoint
@@ -36,7 +47,10 @@ module ConfigDirector
         end
 
         def what_follows_delivering(report)
-          answer = @endpoint.answer_to(report)
+          bounded_report = @endpoint.bounded_report_of(report)
+          LOG_BY_BOUNDED_REPORT_OUTCOME.fetch(bounded_report.outcome).call(@log, bounded_report)
+
+          answer = @endpoint.answer_to(bounded_report)
           LOG_BY_ANSWER_KIND.fetch(answer.kind).call(@log, answer)
 
           WHAT_FOLLOWS_BY_ANSWER_KIND.fetch(answer.kind)

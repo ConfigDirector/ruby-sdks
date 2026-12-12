@@ -15,8 +15,14 @@ module ConfigDirector
           @seconds_a_report_may_take = seconds_a_report_may_take
         end
 
-        def answer_to(report)
-          json_post = json_post_of(report)
+        def bounded_report_of(report)
+          TelemetryReportSizeLimit.bounded_report_of(
+            { serverSdkKey: @server_sdk_key, metaContext: @meta_context, **report.wire_events }
+          )
+        end
+
+        def answer_to(bounded_report)
+          json_post = Connection::JsonPostRequest.carrying(bounded_report.body, @telemetry_uri, @sdk_identity)
 
           answer_before(Connection::RequestDeadline.on_the_clock_of_the_process(@seconds_a_report_may_take), json_post)
         end
@@ -29,13 +35,6 @@ module ConfigDirector
           ReportAnswer.unanswered(deadline.description_of_having_passed)
         rescue StandardError => e
           ReportAnswer.unanswered("#{e.class}: #{e.message}")
-        end
-
-        def json_post_of(report)
-          Connection::JsonPostRequest.carrying(
-            CompactJsonText.of({ serverSdkKey: @server_sdk_key, metaContext: @meta_context, **report.wire_events }),
-            @telemetry_uri, @sdk_identity
-          )
         end
 
         def response_to(json_post, deadline)
