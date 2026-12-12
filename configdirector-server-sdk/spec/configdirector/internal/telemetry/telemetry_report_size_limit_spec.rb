@@ -141,7 +141,7 @@ RSpec.describe ConfigDirector::Internal::Telemetry::TelemetryReportSizeLimit do
 
   it "fits one more evaluation when the next entry is exactly the room left" do
     evaluations = evaluations_of_about(9_000_000)
-    last_evaluation = evaluation_of("config-last")
+    last_evaluation = evaluation_of("config-last", count: 3)
     room_for_the_last = json_text_of(last_evaluation).bytesize + ",".bytesize
     padding = 10_485_760 - json_text_of(wire_report_of(evaluations, [])).bytesize - room_for_the_last
     report = wire_report_of([*evaluations, last_evaluation], [context_of("user-a")], app_name: "a" * padding)
