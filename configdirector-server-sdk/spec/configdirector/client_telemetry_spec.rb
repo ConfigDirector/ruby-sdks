@@ -596,8 +596,6 @@ RSpec.describe "A client's telemetry" do
     let(:largest_traits) { { note: "a" * (65_536 - '{"note":""}'.bytesize) } }
     let(:largest_details) { { note: "d" * (1_024 - '{"note":""}'.bytesize) } }
 
-    before { client.init }
-
     def context_at_the_size_limits(number)
       ConfigDirector::Context.new(id: number.to_s.rjust(256, "0"), name: "n" * 256, traits: largest_traits)
     end
