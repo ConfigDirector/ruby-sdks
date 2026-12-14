@@ -97,6 +97,7 @@ module ConfigDirector
 
       module ReportedValue
         MAXIMUM_CHARACTERS_REPORTED_AS_TEXT: Integer
+        BYTES_PER_UTF16_CODE_UNIT: Integer
         JSON_CONFIG_TYPE: String
 
         def self.reported_by_the_value_id_sent_with_it?: (
@@ -106,6 +107,10 @@ module ConfigDirector
         ) -> bool
 
         def self.of: (config_value value, String? config_type) -> Hash[Symbol, String]
+
+        private def self.short_enough_to_report_as_text?: (String text) -> bool
+
+        private def self.length_in_utf16_code_units_of: (String text) -> Integer
 
         private def self.json_value?: (config_value value, String? config_type) -> bool
       end

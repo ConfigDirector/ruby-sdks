@@ -202,6 +202,32 @@ RSpec.describe "A client's telemetry" do
       expect(events_in(report_sent_by_closing(client)).first.fetch("defaultValue")).to eq("value" => "x" * 500)
     end
 
+    it "reports an in-code default value of 250 emoji, 500 UTF-16 code units, as its text" do
+      client.get_value("no-such-config", "😀" * 250)
+
+      expect(events_in(report_sent_by_closing(client)).first.fetch("defaultValue")).to eq("value" => "😀" * 250)
+    end
+
+    it "reports an in-code default value of 499 x and one emoji, 501 UTF-16 code units, by its value ID" do
+      client.get_value("no-such-config", "#{"x" * 499}😀")
+
+      expect(events_in(report_sent_by_closing(client)).first.fetch("defaultValue"))
+        .to eq("valueId" => "1vCVAH3XJ2eck5t7qIQbSE")
+    end
+
+    it "reports an in-code default value of 500 e acute as its text" do
+      client.get_value("no-such-config", "é" * 500)
+
+      expect(events_in(report_sent_by_closing(client)).first.fetch("defaultValue")).to eq("value" => "é" * 500)
+    end
+
+    it "reports an in-code default value of 501 e acute by its value ID" do
+      client.get_value("no-such-config", "é" * 501)
+
+      expect(events_in(report_sent_by_closing(client)).first.fetch("defaultValue"))
+        .to eq("valueId" => "2blrIABrK4BOH6Wsh0Etpf")
+    end
+
     it "reports the rule, the share and the variation of a percentage rollout that served the value" do
       client.get_value("temporary-feature-flag", false, ConfigDirector::Context.new(id: "user-1"))
 
@@ -821,6 +847,17 @@ RSpec.describe "A client's telemetry of values that ConfigDirector sent with a v
 
   it "reports a served value longer than 500 characters by that value ID" do
     client, = streaming_client_initialized_with(full_payload_text(configs: [wire_config("terms", "x" * 501)]))
+    client.get_value("terms", "none")
+
+    expect(event_reported_by_closing(client)).to include(
+      "evaluatedValue" => { "valueId" => "value-id-of-terms" }, "evaluatedValueId" => "value-id-of-terms"
+    )
+  end
+
+  it "reports a served value of 499 x and one emoji, 501 UTF-16 code units, by that value ID" do
+    client, = streaming_client_initialized_with(
+      full_payload_text(configs: [wire_config("terms", "#{"x" * 499}😀")])
+    )
     client.get_value("terms", "none")
 
     expect(event_reported_by_closing(client)).to include(
