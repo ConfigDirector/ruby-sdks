@@ -21,7 +21,7 @@ Rules to keep:
   on its own on Ruby 4.0, and `net-http` 0.10.0 or later, the first release that limits the head of an answer and
   each chunk size line to 1 MiB.
 - **The provider develops against the SDK in this working tree**, which its `Gemfile` names by path. Its gemspec
-  accepts the SDK from `0.1.0` and below `1`.
+  accepts the SDK from `0.2.0` and below `1`.
 - **Lock files are committed.** Run `make install` after a change to a `Gemfile` or gemspec. A gem's lock has to
   keep `x64-mingw-ucrt` under `PLATFORMS`, so that Windows runners install prebuilt native gems. Add it back with
   `bundle lock --add-platform x64-mingw-ucrt`.
