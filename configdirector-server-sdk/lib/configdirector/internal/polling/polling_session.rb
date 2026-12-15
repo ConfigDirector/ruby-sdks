@@ -6,53 +6,55 @@ module ConfigDirector
   module Internal
     module Polling
       class PollingSession
-        def initialize(endpoint:, timing:, log:, last_update_timestamp: nil)
+        def initialize(
+          endpoint:, timing:, log:, rejections_in_a_row:, session_id: SecureRandom.uuid, last_update_timestamp: nil
+        )
           @endpoint = endpoint
           @timing = timing
           @log = log
-          @session_id = SecureRandom.uuid
+          @rejections_in_a_row = rejections_in_a_row
+          @session_id = session_id
           @last_update_timestamp = last_update_timestamp
           @seconds_before_the_next_poll = timing.seconds_between_polls
         end
 
-        def poll(report_unrecoverable_error:, &deliver_payload_text)
+        def poll(application_asked_for_the_poll:, report_rejection:, &deliver_payload_text)
           answer = answer_retried_once_when_unanswered
-          @seconds_before_the_next_poll = answer.seconds_before_the_next_poll(@timing.seconds_between_polls)
-
           what_follows = answer.what_follows
 
           case what_follows
-          when :delivery then return deliver(answer, &deliver_payload_text)
-          when :no_delivery then nil
-          when :error_log then log_the_failure_of(answer)
-          when :end_of_polling then log_and_report_the_unrecoverable_error_of(answer, report_unrecoverable_error)
+          when :delivery
+            return deliver(answer, application_asked_for_the_poll, report_rejection, &deliver_payload_text)
+          when :no_delivery then take_note_of_the_accepted_poll
+          when :retry then retry_after_the_failure_of(answer, application_asked_for_the_poll, report_rejection)
           end
 
           what_follows
         end
 
         def session_of_a_forked_process
-          PollingSession.new(
-            endpoint: @endpoint, timing: @timing, log: @log, last_update_timestamp: @last_update_timestamp
-          )
+          session_with_the_id(SecureRandom.uuid)
         end
 
-        def poll_at_once_and_on_every_interval(report_unrecoverable_error:, &deliver_payload_text)
-          what_follows_the_poll = poll(report_unrecoverable_error: report_unrecoverable_error, &deliver_payload_text)
-          return if what_follows_the_poll == :end_of_polling
-
-          poll_on_every_interval(report_unrecoverable_error: report_unrecoverable_error, &deliver_payload_text)
+        def session_continued_by_a_later_init
+          session_with_the_id(@session_id)
         end
 
-        def poll_on_every_interval(report_unrecoverable_error:, &deliver_payload_text)
+        def poll_on_every_interval(report_rejection:, &deliver_payload_text)
           loop do
             StoppableThread.stoppable { @timing.pause_before_the_next_poll.call(@seconds_before_the_next_poll) }
-            what_follows_the_poll = poll(report_unrecoverable_error: report_unrecoverable_error, &deliver_payload_text)
-            break if what_follows_the_poll == :end_of_polling
+            poll(application_asked_for_the_poll: false, report_rejection: report_rejection, &deliver_payload_text)
           end
         end
 
         private
+
+        def session_with_the_id(session_id)
+          PollingSession.new(
+            endpoint: @endpoint, timing: @timing, log: @log, rejections_in_a_row: @rejections_in_a_row,
+            session_id: session_id, last_update_timestamp: @last_update_timestamp
+          )
+        end
 
         def answer_retried_once_when_unanswered
           deadline = Connection::RequestDeadline.new(
@@ -75,23 +77,47 @@ module ConfigDirector
           StoppableThread.stoppable { request.answer }
         end
 
-        def deliver(answer)
+        def deliver(answer, application_asked_for_the_poll, report_rejection)
           yield answer.payload_text.to_s
           @last_update_timestamp = answer.timestamp || @last_update_timestamp
+          take_note_of_the_accepted_poll
           :delivery
         rescue StandardError => e
-          log_the_failure_of(PollAnswer.unreadable("#{e.class}: #{e.message.inspect}"))
-          :error_log
+          retry_after_the_failure_of(
+            PollAnswer.unreadable("#{e.class}: #{e.message.inspect}"), application_asked_for_the_poll, report_rejection
+          )
+          :retry
         end
 
-        def log_the_failure_of(answer)
-          @log.error("Error during polling: #{answer.failure_message}")
+        def take_note_of_the_accepted_poll
+          @rejections_in_a_row.start_over
+          @seconds_before_the_next_poll = @timing.seconds_between_polls
         end
 
-        def log_and_report_the_unrecoverable_error_of(answer, report_unrecoverable_error)
-          error = ConfigDirectorConnectionError.new(answer.failure_message, status: answer.status)
-          @log.error(error.message)
-          report_unrecoverable_error.call(error)
+        def retry_after_the_failure_of(answer, application_asked_for_the_poll, report_rejection)
+          retry_of_the_poll = retry_of_the_failed_poll(answer, application_asked_for_the_poll)
+          @seconds_before_the_next_poll = retry_of_the_poll.wait_seconds
+
+          case retry_of_the_poll.kind
+          when :rejection_reported_in_full then report_the_rejection(answer, retry_of_the_poll, report_rejection)
+          when :rejection_logged_as_a_warning
+            @log.warn(retry_of_the_poll.warning_of_the_rejection(answer.failure_message.to_s))
+          when :another_failure then @log.error("Error during polling: #{answer.failure_message}")
+          end
+        end
+
+        def retry_of_the_failed_poll(answer, application_asked_for_the_poll)
+          @rejections_in_a_row.retry_of_a_failed_poll(
+            poll_rejected: answer.rejected?, application_asked_for_the_poll: application_asked_for_the_poll,
+            random_fraction: @timing.random_fraction.call, polling_interval_seconds: @timing.seconds_between_polls,
+            seconds_the_server_asked_to_wait: answer.seconds_named_by_retry_after
+          )
+        end
+
+        def report_the_rejection(answer, retry_of_the_poll, report_rejection)
+          rejection = retry_of_the_poll.error_of_the_rejection(answer.failure_message.to_s, status: answer.status)
+          @log.error(rejection.message)
+          report_rejection.call(rejection)
         end
       end
     end

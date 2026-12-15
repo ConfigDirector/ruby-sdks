@@ -74,8 +74,8 @@ module ConfigDirector
           when PAYLOAD_STATUS then answer_holding_the_payload
           when SUCCESS_STATUSES then PollAnswer.unchanged
           when TOO_MANY_REQUESTS_STATUS then PollAnswer.throttled(status, retry_after_seconds_in(response))
-          when CLIENT_ERROR_STATUSES then PollAnswer.refused_unrecoverably(status, detail: refusal_detail)
-          else PollAnswer.refused(status)
+          when CLIENT_ERROR_STATUSES then PollAnswer.rejected(status, detail: rejection_detail)
+          else PollAnswer.failed_with_a_status(status)
           end
         end
 
@@ -97,8 +97,8 @@ module ConfigDirector
           Connection::RetryAfterHeader.seconds_to_wait(response["Retry-After"], Time.now)
         end
 
-        def refusal_detail
-          @endpoint.refusal_detail_in(@body_text_read)
+        def rejection_detail
+          @endpoint.rejection_detail_in(@body_text_read)
         end
       end
     end

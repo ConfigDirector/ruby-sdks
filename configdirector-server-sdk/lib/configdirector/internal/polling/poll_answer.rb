@@ -11,12 +11,12 @@ module ConfigDirector
         WHAT_FOLLOWS_BY_KIND = {
           payload: :delivery,
           unchanged: :no_delivery,
-          unanswered: :error_log,
-          timed_out: :error_log,
-          refused: :error_log,
-          throttled: :error_log,
-          unreadable: :error_log,
-          refused_unrecoverably: :end_of_polling
+          unanswered: :retry,
+          timed_out: :retry,
+          failed_with_a_status: :retry,
+          throttled: :retry,
+          unreadable: :retry,
+          rejected: :retry
         }.freeze
 
         SENT_AGAIN_AT_ONCE_BY_KIND = {
@@ -24,16 +24,24 @@ module ConfigDirector
           unchanged: false,
           unanswered: true,
           timed_out: false,
-          refused: false,
+          failed_with_a_status: false,
           throttled: false,
           unreadable: false,
-          refused_unrecoverably: false
+          rejected: false
         }.freeze
 
-        LONGEST_WAIT_THE_SERVER_CAN_ASK_FOR_SECONDS = 3600
+        REJECTED_BY_KIND = {
+          payload: false,
+          unchanged: false,
+          unanswered: false,
+          timed_out: false,
+          failed_with_a_status: false,
+          throttled: false,
+          unreadable: false,
+          rejected: true
+        }.freeze
 
-        private_constant :WHAT_FOLLOWS_BY_KIND, :SENT_AGAIN_AT_ONCE_BY_KIND,
-                         :LONGEST_WAIT_THE_SERVER_CAN_ASK_FOR_SECONDS
+        private_constant :WHAT_FOLLOWS_BY_KIND, :SENT_AGAIN_AT_ONCE_BY_KIND, :REJECTED_BY_KIND
 
         def self.payload(payload_text, timestamp:)
           new(
@@ -57,8 +65,8 @@ module ConfigDirector
           failed(:timed_out, "Connection failed with error: #{description_of_the_deadline_having_passed}.")
         end
 
-        def self.refused(status)
-          failed(:refused, "Connection failed with status: #{status}", status: status)
+        def self.failed_with_a_status(status)
+          failed(:failed_with_a_status, "Connection failed with status: #{status}", status: status)
         end
 
         def self.throttled(status, seconds_named_by_retry_after)
@@ -68,11 +76,9 @@ module ConfigDirector
           )
         end
 
-        def self.refused_unrecoverably(status, detail:)
+        def self.rejected(status, detail:)
           failed(
-            :refused_unrecoverably,
-            "Connection failed with status: #{status}#{" (#{detail})" unless detail.empty?}. " \
-            "This is an unrecoverable error, retry attempts will be ignored.",
+            :rejected, "Connection failed with status: #{status}#{" (#{detail})" unless detail.empty?}",
             status: status
           )
         end
@@ -98,12 +104,8 @@ module ConfigDirector
           SENT_AGAIN_AT_ONCE_BY_KIND.fetch(kind)
         end
 
-        def seconds_before_the_next_poll(seconds_between_polls)
-          seconds_the_server_asked_for = [
-            seconds_named_by_retry_after || 0, LONGEST_WAIT_THE_SERVER_CAN_ASK_FOR_SECONDS
-          ].min
-
-          [seconds_between_polls, seconds_the_server_asked_for].max
+        def rejected?
+          REJECTED_BY_KIND.fetch(kind)
         end
       end
     end

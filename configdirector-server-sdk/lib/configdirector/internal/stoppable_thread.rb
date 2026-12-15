@@ -53,8 +53,16 @@ module ConfigDirector
         @thread = thread
       end
 
+      def current?
+        @thread.equal?(Thread.current)
+      end
+
+      def alive?
+        @thread.alive?
+      end
+
       def stop
-        if @thread.equal?(Thread.current)
+        if current?
           @thread.thread_variable_set(ASKED_ITSELF_TO_STOP, true)
         else
           @thread.raise(Stopped)
@@ -62,7 +70,7 @@ module ConfigDirector
       end
 
       def join_within(seconds)
-        @thread.join(seconds) unless @thread.equal?(Thread.current)
+        @thread.join(seconds) unless current?
       end
     end
   end

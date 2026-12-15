@@ -53,6 +53,28 @@ RSpec.describe "A client in a forked process", unless: Gem.win_platform? do
     (days_received_and_read - %w[Monday Tuesday]).empty?
   end
 
+  def streaming_client_with_a_fixed_random_fraction
+    client = ConfigDirector::ConfigDirectorClient.new(
+      connection: streaming_connection_with_a_fixed_random_fraction,
+      telemetry: ConfigDirector::Internal::Telemetry::DiscardedTelemetry.new, mode: "streaming", timeout: 5,
+      metadata: ConfigDirector::Metadata.new, logger: logger, hooks: ConfigDirector::ClientHooks.new
+    )
+    clients_created << client
+    client
+  end
+
+  def streaming_connection_with_a_fixed_random_fraction
+    timing = ConfigDirector::Internal::Streaming::StreamTiming.of_the_protocol.with(random_fraction: -> { 0.5 })
+
+    ConfigDirector::Internal::Streaming::StreamingModeConnection.new(
+      ConfigDirector::Internal::Streaming::StreamEndpoint.new(
+        url: sdk_server.url, server_sdk_key: "server-sdk-key", metadata: ConfigDirector::Metadata.new,
+        sdk_identity: ConfigDirector::Internal::Identity::SdkIdentity.of_the_server_sdk
+      ),
+      logger, timing: timing
+    )
+  end
+
   def info_lines_once_there_are(count)
     wait_up_to(5) { logger.messages_at(:info).length >= count }
 
@@ -326,7 +348,7 @@ RSpec.describe "A client in a forked process", unless: Gem.win_platform? do
     expect(day_served_once_it_is_no_longer("Monday", client)).to eq("Tuesday")
   end
 
-  it "calls the connection_error handlers in the forked process when the SDK server refuses its connection" do
+  it "calls the connection_error handlers in the forked process when the SDK server rejects its connection" do
     client, = streaming_client_initialized_with(payload_serving_monday)
     statuses_of_connection_errors = Queue.new
     client.on(:connection_error) { |event| statuses_of_connection_errors << event.error.status }
@@ -386,19 +408,43 @@ RSpec.describe "A client in a forked process", unless: Gem.win_platform? do
     expect(streams.session_ids.length).to eq(1)
   end
 
-  it "does not try the server SDK key again in a forked process after the SDK server refused it" do
+  it "connects again in a forked process after the SDK server rejected its server SDK key, and becomes ready there" do
     client = client_connecting_to(sdk_server.url)
     initializing = start_init_of(client)
     sdk_server.next_stream_request.answer(status: 401)
     initializing.join(10)
 
     forked_process = ForkedProcess.reporting do
-      sleep(0.3)
-      client.ready?
+      wait_up_to(5) { client.ready? }
+      client.get_value("day-of-the-week", "Sunday")
     end
+    stream_of_the_forked_process = sdk_server.next_stream_request
+    stream_of_the_forked_process.open_event_stream
+    stream_of_the_forked_process.send_event(payload_serving_monday)
 
-    expect(forked_process.report).to be(false)
-    expect(sdk_server.receives_a_request_to?(ScriptedSdkServer::STREAM_PATH, within: 0.2)).to be(false)
+    expect(forked_process.report).to eq("Monday")
+    expect(client.ready?).to be(false)
+  end
+
+  it "logs a rejection of the connection of a forked process as a warning when the parent's connection was " \
+     "rejected before the fork" do
+    client = streaming_client_with_a_fixed_random_fraction
+    connection_errors = Queue.new
+    client.on(:connection_error) { |event| connection_errors << event.error.status }
+    initializing = start_init_of(client)
+    sdk_server.next_stream_request.answer(status: 401)
+    initializing.join(10)
+    connection_errors.pop(timeout: 5)
+
+    forked_process = ForkedProcess.reporting do
+      wait_up_to(5) { logger.messages_at(:warn).any? }
+      [logger.messages_at(:warn), connection_errors.size]
+    end
+    sdk_server.next_stream_request.answer(status: 401)
+
+    expect(forked_process.report).to eq(
+      [["[StreamingTransport] Connection failed with status: 401 again. The client will try again in 2 minutes."], 0]
+    )
   end
 
   it "serves an offline client's values in a forked process, starting no thread there and logging nothing" do
@@ -591,18 +637,18 @@ RSpec.describe "A client in a forked process", unless: Gem.win_platform? do
     )
   end
 
-  it "starts no telemetry thread in the forked process for a client that ConfigDirector refused" do
+  it "starts its telemetry thread in the forked process for a client that ConfigDirector rejected" do
     client = client_connecting_to(sdk_server.url)
     initializing = start_init_of(client)
     sdk_server.next_stream_request.answer(status: 401)
     initializing.join(10)
 
     forked_process = ForkedProcess.reporting do
-      sleep(0.3)
+      wait_up_to(5) { sdk_threads_alive.map(&:name).include?("configdirector-telemetry") }
       sdk_threads_alive.map(&:name)
     end
 
-    expect(forked_process.report).not_to include("configdirector-telemetry")
+    expect(forked_process.report).to include("configdirector-telemetry")
   end
 
   it "starts no telemetry thread in the forked process for a client that was closed before the fork" do

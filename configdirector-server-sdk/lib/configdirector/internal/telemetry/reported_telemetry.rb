@@ -4,15 +4,6 @@ module ConfigDirector
   module Internal
     module Telemetry
       class ReportedTelemetry
-        COLLECTS_BY_REPORTING = {
-          not_started: true,
-          on_the_schedule: true,
-          stopped_by_a_refusal: false,
-          closed: false
-        }.freeze
-
-        private_constant :COLLECTS_BY_REPORTING
-
         def self.for_a_client_with(
           server_sdk_key:, metadata:, connection_options:, telemetry_options:, sdk_identity:, logger:
         )
@@ -32,28 +23,28 @@ module ConfigDirector
           new(
             reporter: EventReporter.new(endpoint, logger),
             collected_telemetry: CollectedTelemetry.new(event_queue_limit), schedule: ReportSchedule.new(timing),
-            logger: logger
+            timing: timing, logger: logger
           )
         end
 
-        def initialize(reporter:, collected_telemetry:, schedule:, logger:)
+        def initialize(reporter:, collected_telemetry:, schedule:, timing:, logger:)
           @reporter = reporter
           @collected_telemetry = collected_telemetry
           @schedule = schedule
           @log = Logging::ClientLog.new(logger, component: "TelemetryEventCollector")
           @lock = Mutex.new
-          @reporting = :not_started
+          @reporting = ReportingState.new(timing: timing, collected_telemetry: collected_telemetry, log: @log)
         end
 
         def record_evaluation(evaluated_read)
           @lock.synchronize do
-            @collected_telemetry.add_evaluation(evaluated_read) if COLLECTS_BY_REPORTING.fetch(@reporting)
+            @collected_telemetry.add_evaluation(evaluated_read) if @reporting.collects?
           end
         end
 
         def record_tracked_event(admission)
           @lock.synchronize do
-            COLLECTS_BY_REPORTING.fetch(@reporting) ? @collected_telemetry.add_tracked_event(admission) : []
+            @reporting.collects? ? @collected_telemetry.add_tracked_event(admission) : []
           end
         end
 
@@ -63,8 +54,8 @@ module ConfigDirector
 
         def start_reporting
           @lock.synchronize do
-            @reporting = :on_the_schedule if @reporting == :not_started
-            start_the_schedule_when_reporting_on_it
+            @reporting.start
+            start_the_schedule_when_it_runs
           end
         end
 
@@ -73,13 +64,16 @@ module ConfigDirector
         end
 
         def restart_in_a_forked_process
-          @lock.synchronize { start_the_schedule_when_reporting_on_it }
+          @lock.synchronize do
+            @reporting.resume_in_a_forked_process
+            start_the_schedule_when_it_runs
+          end
         end
 
         def close
           last_report = @lock.synchronize do
-            report = COLLECTS_BY_REPORTING.fetch(@reporting) ? @collected_telemetry.taken_for_a_report : nil
-            @reporting = :closed
+            report = @reporting.collects? ? @collected_telemetry.taken_for_a_report : nil
+            @reporting.close
 
             report
           end
@@ -91,35 +85,33 @@ module ConfigDirector
 
         private
 
-        def start_the_schedule_when_reporting_on_it
-          @schedule.start { report_what_was_collected } if @reporting == :on_the_schedule
+        def start_the_schedule_when_it_runs
+          @schedule.start { take_the_turn_on_the_schedule } if @reporting.schedule_runs?
         end
 
-        def report_what_was_collected
-          report = @lock.synchronize do
-            @reporting == :on_the_schedule ? @collected_telemetry.taken_for_a_report : nil
+        def take_the_turn_on_the_schedule
+          report = @lock.synchronize { report_taken_at_this_turn }
+          send_to_the_endpoint(report) unless report.nil?
+          @lock.synchronize { @reporting.seconds_before_the_next_turn }
+        end
+
+        def report_taken_at_this_turn
+          case @reporting.turn_on_the_schedule
+          when :report_what_was_collected then return @collected_telemetry.taken_for_a_report
+          when :collect_again_after_the_pause then @reporting.collect_again_after_the_pause
+          when :nothing_to_do then nil
           end
 
-          send_to_the_endpoint(report) unless report.nil?
+          nil
         end
 
         def send_to_the_endpoint(report)
           return if report.empty?
 
-          case @reporter.what_follows_delivering(report)
-          when :more_reports then nil
-          when :no_more_reports then stop_collecting
-          end
+          answer = @reporter.answer_to_delivering(report)
+          @lock.synchronize { @reporting.take_in(answer) }
         rescue StandardError => e
           @log.warn("Error flushing telemetry events: #{e.class}: #{e.message.inspect}")
-        end
-
-        def stop_collecting
-          @lock.synchronize do
-            @reporting = :stopped_by_a_refusal if @reporting == :on_the_schedule
-            @collected_telemetry.discard_the_queued_events
-          end
-          @schedule.stop
         end
       end
     end

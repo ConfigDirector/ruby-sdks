@@ -17,13 +17,15 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
   let(:sdk_server) { ScriptedSdkServer.new }
   let(:payloads_delivered) { Queue.new }
   let(:threads_that_delivered) { Queue.new }
-  let(:unrecoverable_errors) { Queue.new }
-  let(:threads_that_reported_an_unrecoverable_error) { Queue.new }
+  let(:rejections_reported) { Queue.new }
+  let(:threads_that_reported_a_rejection) { Queue.new }
   let(:pauses_before_the_next_poll) { Queue.new }
   let(:timing_recording_its_pauses) do
     ConfigDirector::Internal::Polling::PollTiming.on_the_clock_of_the_process(
       seconds_between_polls: 60, seconds_a_poll_may_take: 5
-    ).with(pause_before_the_next_poll: ->(seconds) { pauses_before_the_next_poll << seconds })
+    ).with(
+      pause_before_the_next_poll: ->(seconds) { pauses_before_the_next_poll << seconds }, random_fraction: -> { 0.5 }
+    )
   end
   let(:pause_until_closed) do
     lambda do |seconds|
@@ -31,10 +33,10 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
       sleep(60)
     end
   end
-  let(:report_unrecoverable_error) do
-    lambda do |error|
-      threads_that_reported_an_unrecoverable_error << Thread.current
-      unrecoverable_errors << error
+  let(:report_rejection) do
+    lambda do |rejection|
+      threads_that_reported_a_rejection << Thread.current
+      rejections_reported << rejection
     end
   end
   let(:deliver_payload_text) do
@@ -60,7 +62,8 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
         url: url, server_sdk_key: server_sdk_key, metadata: metadata,
         sdk_identity: ConfigDirector::Internal::Identity::SdkIdentity.of_the_server_sdk
       ),
-      timing: timing_recording_its_pauses.with(**timing_changes), logger: logger
+      timing: timing_recording_its_pauses.with(**timing_changes), logger: logger,
+      rejections_in_a_row: ConfigDirector::Internal::Connection::RejectionsInARow.new
     )
     transports_opened << transport
     transport
@@ -68,7 +71,7 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
 
   def start_opening(transport, &delivery_when_not_recorded)
     delivery = delivery_when_not_recorded || deliver_payload_text
-    thread = Thread.new { transport.open(report_unrecoverable_error: report_unrecoverable_error, &delivery) }
+    thread = Thread.new { transport.open(report_rejection: report_rejection, &delivery) }
     threads_opening_a_transport << thread
     thread
   end
@@ -86,7 +89,7 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
   end
 
   def restart_in_a_forked_process(transport)
-    transport.restart_in_a_forked_process(report_unrecoverable_error: report_unrecoverable_error, &deliver_payload_text)
+    transport.restart_in_a_forked_process(report_rejection: report_rejection, &deliver_payload_text)
   end
 
   def next_pauses_before_the_next_poll(count)
@@ -297,7 +300,7 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     )
     expect(third_poll_request.json["serverSdkKey"]).to eq("server-sdk-key")
     expect(pauses_before_the_next_poll).to be_empty
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
     expect(payloads_delivered).to be_empty
   end
 
@@ -313,7 +316,7 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     expect(logger.messages_at(:error).first).to start_with(
       "[PollingTransport] Error during polling: Connection failed with error: "
     )
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
   end
 
   it "gives a poll and its one retry the time a poll may take together" do
@@ -367,7 +370,7 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     expect(logger.messages_at(:error)).to eq(
       ["[PollingTransport] Error during polling: Connection failed with status: 503"] * 2
     )
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
   end
 
   it "sends one request and logs one error per interval when the SDK server does not answer in time" do
@@ -564,7 +567,7 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     expect(logger.messages_at(:error)).to eq(
       ["[PollingTransport] Error during polling: Connection failed with status: 429"]
     )
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
   end
 
   it "waits one hour after a 429 that names 7200 seconds in Retry-After" do
@@ -597,7 +600,7 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     answer_the_first_poll_of_a_new_transport(status: 429)
 
     expect(next_pauses_before_the_next_poll(1)).to eq([60])
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
   end
 
   it "waits the polling interval after a 429 whose Retry-After is neither seconds nor a date" do
@@ -620,138 +623,159 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     expect(next_pauses_before_the_next_poll(2)).to eq([120, 60])
   end
 
-  it "stops for good after a 401 on the first poll, with one error log and one connection error whose status " \
-     "is 401, reported on the thread that opens it" do
+  it "reports a rejected first poll in full on the thread that opens it, and polls again after the longer of " \
+     "the polling interval and the rejection wait" do
     opening = start_opening_a_new_transport
 
     sdk_server.next_poll_request.answer(status: 401, body: "Unauthorized")
     opening.join(5)
-    error = unrecoverable_errors.pop(timeout: 0)
+    rejection = rejections_reported.pop(timeout: 0)
+    pause_before_the_next_poll = next_pauses_before_the_next_poll(1)
 
-    expect(error).to be_a(ConfigDirector::ConfigDirectorConnectionError)
-    expect(error.status).to eq(401)
-    expect(error.message).to eq(
-      "Connection failed with status: 401 (Unauthorized). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejection).to be_a(ConfigDirector::ConfigDirectorConnectionError)
+    expect(rejection.status).to eq(401)
+    expect(rejection.message).to eq(
+      "Connection failed with status: 401 (Unauthorized). The client will try again in 1 minute."
     )
-    expect(threads_that_reported_an_unrecoverable_error.pop(timeout: 0)).to equal(opening)
+    expect(threads_that_reported_a_rejection.pop(timeout: 0)).to equal(opening)
     expect(logger.messages_at(:error)).to eq(
-      ["[PollingTransport] Connection failed with status: 401 (Unauthorized). " \
-       "This is an unrecoverable error, retry attempts will be ignored."]
+      ["[PollingTransport] Connection failed with status: 401 (Unauthorized). The client will try again in 1 minute."]
     )
-    expect(unrecoverable_errors).to be_empty
-    expect(sdk_threads_alive).to be_empty
-    expect(pauses_before_the_next_poll).to be_empty
-    expect(sdk_server.receives_a_request_to?("/server/polling/v1", within: 0.2)).to be(false)
+    expect(pause_before_the_next_poll).to eq([60])
+    expect(sdk_server.next_poll_request.json["serverSdkKey"]).to eq("server-sdk-key")
   end
 
-  it "stops for good when a later poll is answered with a 403, reported on the polling thread" do
+  it "reports a rejected later poll in full on the polling thread" do
     answer_the_first_poll_of_a_new_transport(body: '{"timestamp":"2026-11-14T10:00:00.000Z","configs":{}}')
 
     sdk_server.next_poll_request.answer(status: 403, body: "Forbidden")
-    error = unrecoverable_errors.pop(timeout: 5)
-    wait_until_no_sdk_thread_is_alive
+    rejection = rejections_reported.pop(timeout: 5)
 
-    expect(error.status).to eq(403)
-    expect(error.message).to eq(
-      "Connection failed with status: 403 (Forbidden). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejection.status).to eq(403)
+    expect(rejection.message).to eq(
+      "Connection failed with status: 403 (Forbidden). The client will try again in 1 minute."
     )
-    expect(threads_that_reported_an_unrecoverable_error.pop(timeout: 0).name).to eq("configdirector-polling")
-    expect(logger.messages_at(:error)).to eq(
-      ["[PollingTransport] Connection failed with status: 403 (Forbidden). " \
-       "This is an unrecoverable error, retry attempts will be ignored."]
-    )
-    expect(unrecoverable_errors).to be_empty
-    expect(sdk_threads_alive).to be_empty
-    expect(next_pauses_before_the_next_poll(1)).to eq([60])
-    expect(pauses_before_the_next_poll).to be_empty
-    expect(sdk_server.receives_a_request_to?("/server/polling/v1", within: 0.2)).to be(false)
+    expect(threads_that_reported_a_rejection.pop(timeout: 0).name).to eq("configdirector-polling")
+    expect(next_pauses_before_the_next_poll(2)).to eq([60, 60])
   end
 
-  it "leaves the parentheses out of the error of a refusal that has no body" do
+  it "waits out the rejection wait when it is longer than the polling interval" do
+    answer_the_first_poll_of_a_new_transport(status: 401, seconds_between_polls: 30)
+
+    expect(next_pauses_before_the_next_poll(1)).to eq([45])
+  end
+
+  it "logs a later rejected poll in a row as one warning naming the next wait, and reports it to no one" do
+    answer_the_first_poll_of_a_new_transport(status: 401, body: "Unauthorized")
+
+    sdk_server.next_poll_request.answer(status: 401, body: "Unauthorized")
+
+    expect(next_pauses_before_the_next_poll(2)).to eq([60, 90])
+    expect(logger.messages_at(:warn)).to eq(
+      ["[PollingTransport] Connection failed with status: 401 (Unauthorized) again. " \
+       "The client will try again in 2 minutes."]
+    )
+    expect(rejections_reported.size).to eq(1)
+  end
+
+  it "goes back to the polling interval, and reports the next rejection in full, once a poll is accepted" do
+    answer_the_first_poll_of_a_new_transport(status: 401)
+    sdk_server.next_poll_request.answer(status: 401)
+
+    sdk_server.next_poll_request.answer(status: 204)
+    sdk_server.next_poll_request.answer(status: 401)
+
+    expect(next_pauses_before_the_next_poll(4)).to eq([60, 90, 60, 60])
+    expect(Array.new(2) { rejections_reported.pop(timeout: 5)&.status }).to eq([401, 401])
+  end
+
+  it "keeps the rejections in a row across a poll that fails without being rejected" do
+    answer_the_first_poll_of_a_new_transport(status: 401)
+    sdk_server.next_poll_request.answer(status: 503)
+
+    sdk_server.next_poll_request.answer(status: 401)
+
+    expect(next_pauses_before_the_next_poll(3)).to eq([60, 60, 90])
+    expect(rejections_reported.size).to eq(1)
+  end
+
+  it "leaves the parentheses out of the error of a rejected poll that has no body" do
     answer_the_first_poll_of_a_new_transport(status: 401)
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401. This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401. The client will try again in 1 minute."
     )
   end
 
-  it "leaves the parentheses out of the error of a refusal whose body is blank" do
+  it "leaves the parentheses out of the error of a rejected poll whose body is blank" do
     answer_the_first_poll_of_a_new_transport(status: 401, body: " \r\n")
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401. This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401. The client will try again in 1 minute."
     )
   end
 
-  it "leaves the space around the body of a refusal out of the error" do
+  it "leaves the space around the body of a rejected poll out of the error" do
     answer_the_first_poll_of_a_new_transport(status: 401, body: "  Unauthorized\n")
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401 (Unauthorized). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401 (Unauthorized). The client will try again in 1 minute."
     )
   end
 
-  it "replaces the server SDK key where the body of a refusal repeats it" do
+  it "replaces the server SDK key where the body of a rejected poll repeats it" do
     answer_the_first_poll_of_a_new_transport(
       status: 401, body: "The key server-sdk-key is unknown. Check server-sdk-key."
     )
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
       "Connection failed with status: 401 (The key [the server SDK key] is unknown. Check [the server SDK key].). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+      "The client will try again in 1 minute."
     )
     expect(logger.messages_at(:error).join).not_to include("server-sdk-key")
   end
 
-  it "cuts the body of a refusal at 1,024 bytes" do
+  it "cuts the body of a rejected poll at 1,024 bytes" do
     answer_the_first_poll_of_a_new_transport(status: 401, body: "x" * 1_025)
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401 (#{"x" * 1_024}…). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401 (#{"x" * 1_024}…). The client will try again in 1 minute."
     )
   end
 
-  it "keeps a body of a refusal that is exactly 1,024 bytes whole" do
+  it "keeps a body of a rejected poll that is exactly 1,024 bytes whole" do
     answer_the_first_poll_of_a_new_transport(status: 401, body: "x" * 1_024)
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401 (#{"x" * 1_024}). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401 (#{"x" * 1_024}). The client will try again in 1 minute."
     )
   end
 
-  it "leaves the space before the cut out of the body of a refusal" do
+  it "leaves the space before the cut out of the body of a rejected poll" do
     answer_the_first_poll_of_a_new_transport(status: 401, body: "#{"x" * 1_020}    #{"y" * 100}")
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401 (#{"x" * 1_020}…). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401 (#{"x" * 1_020}…). The client will try again in 1 minute."
     )
   end
 
-  it "replaces a server SDK key that the body of a refusal repeats across its 1,024th byte" do
+  it "replaces a server SDK key that the body of a rejected poll repeats across its 1,024th byte" do
     answer_the_first_poll_of_a_new_transport(status: 401, body: "#{"x" * 1_020}server-sdk-key#{"y" * 100}")
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401 (#{"x" * 1_020}[the…). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401 (#{"x" * 1_020}[the…). The client will try again in 1 minute."
     )
   end
 
-  it "cuts the body of a refusal before a character that crosses its 1,024th byte" do
+  it "cuts the body of a rejected poll before a character that crosses its 1,024th byte" do
     answer_the_first_poll_of_a_new_transport(status: 401, body: "#{"x" * 1_023}é#{"y" * 100}")
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401 (#{"x" * 1_023}…). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401 (#{"x" * 1_023}…). The client will try again in 1 minute."
     )
   end
 
-  it "stops for good after a refusal whose body is over 32 MiB, and stops reading it there" do
+  it "stops reading the body of a rejected poll once it is over 32 MiB" do
     opening = start_opening_a_new_transport
 
     how_far_the_answer_was_read = sdk_server.next_poll_request.answer_in_pieces(
@@ -760,55 +784,53 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     opening.join(5)
 
     expect(how_far_the_answer_was_read).to eq(:cut_off_by_the_client)
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
-      "Connection failed with status: 401 (#{"x" * 1_024}…). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
+      "Connection failed with status: 401 (#{"x" * 1_024}…). The client will try again in 1 minute."
     )
-    expect(sdk_threads_alive).to be_empty
   end
 
-  it "replaces the server SDK key written as JSON in the body of a refusal" do
+  it "replaces the server SDK key written as JSON in the body of a rejected poll" do
     answer_the_first_poll_of_a_new_transport(
       status: 401, body: '{"error":"The key server/sdk\\"key is unknown"}', server_sdk_key: 'server/sdk"key'
     )
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
       'Connection failed with status: 401 ({"error":"The key [the server SDK key] is unknown"}). ' \
-      "This is an unrecoverable error, retry attempts will be ignored."
+      "The client will try again in 1 minute."
     )
   end
 
-  it "replaces the server SDK key written as JSON with its slashes escaped in the body of a refusal" do
+  it "replaces the server SDK key written as JSON with its slashes escaped in the body of a rejected poll" do
     answer_the_first_poll_of_a_new_transport(
       status: 401, body: '{"error":"The key server\\/sdk\\"key is unknown"}', server_sdk_key: 'server/sdk"key'
     )
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
       'Connection failed with status: 401 ({"error":"The key [the server SDK key] is unknown"}). ' \
-      "This is an unrecoverable error, retry attempts will be ignored."
+      "The client will try again in 1 minute."
     )
   end
 
-  it "replaces the server SDK key written as JSON with its line and paragraph separators escaped in a refusal" do
+  it "replaces the server SDK key written as JSON with its line and paragraph separators escaped in a rejected poll" do
     answer_the_first_poll_of_a_new_transport(
       status: 401, body: '{"error":"The key server\\u2028sdk\\u2029key is unknown"}',
       server_sdk_key: "server\u2028sdk\u2029key"
     )
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
       'Connection failed with status: 401 ({"error":"The key [the server SDK key] is unknown"}). ' \
-      "This is an unrecoverable error, retry attempts will be ignored."
+      "The client will try again in 1 minute."
     )
   end
 
-  it "replaces a server SDK key given with space around it where the body of a refusal repeats it without" do
+  it "replaces a server SDK key given with space around it where the body of a rejected poll repeats it without" do
     answer_the_first_poll_of_a_new_transport(
       status: 401, body: 'The key server/sdk"key is unknown', server_sdk_key: " server/sdk\"key\n"
     )
 
-    expect(unrecoverable_errors.pop(timeout: 0).message).to eq(
+    expect(rejections_reported.pop(timeout: 0).message).to eq(
       "Connection failed with status: 401 (The key [the server SDK key] is unknown). " \
-      "This is an unrecoverable error, retry attempts will be ignored."
+      "The client will try again in 1 minute."
     )
   end
 
@@ -953,19 +975,16 @@ RSpec.describe ConfigDirector::Internal::Polling::PollingTransport do
     expect(next_pauses_before_the_next_poll(2)).to eq([60, 60])
   end
 
-  it "stops for good when the poll of a restart in a forked process is answered with a 401" do
+  it "reports the rejected poll of a restart in a forked process in full and polls again after the rejection wait" do
     transport = transport_to(sdk_server.url)
 
     restart_in_a_forked_process(transport)
     sdk_server.next_poll_request.answer(status: 401, body: "Unauthorized")
-    error = unrecoverable_errors.pop(timeout: 5)
-    wait_until_no_sdk_thread_is_alive
+    rejection = rejections_reported.pop(timeout: 5)
 
-    expect(error.status).to eq(401)
-    expect(unrecoverable_errors).to be_empty
-    expect(sdk_threads_alive).to be_empty
-    expect(pauses_before_the_next_poll).to be_empty
-    expect(sdk_server.receives_a_request_to?("/server/polling/v1", within: 0.2)).to be(false)
+    expect(rejection.status).to eq(401)
+    expect(next_pauses_before_the_next_poll(1)).to eq([60])
+    expect(sdk_server.next_poll_request.json["serverSdkKey"]).to eq("server-sdk-key")
   end
 
   it "ends a forked process when the delivery of a later poll that forked it returns", unless: Gem.win_platform? do

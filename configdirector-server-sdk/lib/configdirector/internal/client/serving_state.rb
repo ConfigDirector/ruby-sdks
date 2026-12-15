@@ -12,7 +12,7 @@ module ConfigDirector
           @thread_delivering_the_first_values = nil
           @first_values_delivered = false
           @closed = false
-          @connection_failed_unrecoverably = false
+          @rejection_reported = false
         end
 
         def served_configs
@@ -21,10 +21,6 @@ module ConfigDirector
 
         def closed?
           @lock.synchronize { @closed }
-        end
-
-        def connection_failed_unrecoverably?
-          @lock.synchronize { @connection_failed_unrecoverably }
         end
 
         def serve(payload)
@@ -57,12 +53,12 @@ module ConfigDirector
         end
 
         def expect_values_from_the_connection
-          @lock.synchronize { @connection_failed_unrecoverably = false }
+          @lock.synchronize { @rejection_reported = false }
         end
 
-        def expect_no_values_from_the_connection
+        def take_note_of_a_reported_rejection
           @lock.synchronize do
-            @connection_failed_unrecoverably = true
+            @rejection_reported = true
             @first_values_no_longer_awaited.broadcast
           end
         end
@@ -77,7 +73,7 @@ module ConfigDirector
         def timed_out_waiting_for_the_first_values?(give_up_at_monotonic_seconds)
           @lock.synchronize do
             loop do
-              return false if @closed || @connection_failed_unrecoverably
+              return false if @closed || @rejection_reported
               return false if @first_values_delivered || @thread_delivering_the_first_values.equal?(Thread.current)
 
               remaining_seconds = give_up_at_monotonic_seconds - Process.clock_gettime(Process::CLOCK_MONOTONIC)

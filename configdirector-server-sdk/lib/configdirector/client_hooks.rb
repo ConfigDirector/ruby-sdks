@@ -33,7 +33,8 @@ module ConfigDirector
     # @param config_evaluated [#call, Array<#call>, nil] called with a {ConfigEvaluatedEvent} each time a
     #   config is evaluated, before the read returns
     # @param connection_error [#call, Array<#call>, nil] called with a {ConnectionErrorEvent} when
-    #   ConfigDirector refuses the connection and the client will not try again
+    #   ConfigDirector rejects the connection, for the first rejection in a row and for each rejected attempt
+    #   that {ConfigDirectorClient#init} makes. The client keeps trying.
     def initialize(client_ready: nil, configs_updated: nil, config_evaluated: nil, connection_error: nil)
       super(
         client_ready: Internal::UnchangeableCopy.of(client_ready),

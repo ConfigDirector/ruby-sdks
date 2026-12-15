@@ -5,7 +5,7 @@ require "json"
 module ConfigDirector
   module Internal
     module Polling
-      module RefusalDetail
+      module RejectionDetail
         MAXIMUM_BYTES = 1_024
         ESCAPES_THAT_SCRIPT_SAFE_JSON_ADDS = { "/" => "\\/", "\u2028" => "\\u2028", "\u2029" => "\\u2029" }.freeze
 

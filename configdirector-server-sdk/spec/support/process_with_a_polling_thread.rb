@@ -10,6 +10,6 @@ transport = ConfigDirector::Internal::Polling::PollingTransport.new(
   timing: ConfigDirector::Internal::Polling::PollTiming.on_the_clock_of_the_process(
     seconds_between_polls: 60, seconds_a_poll_may_take: 30
   ),
-  logger: Logger.new(IO::NULL)
+  logger: Logger.new(IO::NULL), rejections_in_a_row: ConfigDirector::Internal::Connection::RejectionsInARow.new
 )
-transport.open(report_unrecoverable_error: ->(_error) {}) { |_payload_text| nil }
+transport.open(report_rejection: ->(_rejection) {}) { |_payload_text| nil }

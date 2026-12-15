@@ -15,7 +15,8 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
   let(:logger) { RecordingLogger.new }
   let(:sdk_server) { ScriptedSdkServer.new }
   let(:event_data_delivered) { Queue.new }
-  let(:unrecoverable_errors) { Queue.new }
+  let(:rejections_reported) { Queue.new }
+  let(:report_rejection) { ->(rejection) { rejections_reported << rejection } }
   let(:pauses_before_reconnecting) { Queue.new }
   let(:timing_without_pauses) do
     ConfigDirector::Internal::Streaming::StreamTiming.of_the_protocol.with(
@@ -39,23 +40,37 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
     sdk_server.stop
   end
 
-  def transport_to(url, metadata: ConfigDirector::Metadata.new, **timing_when_not_the_protocol)
+  def transport_to(
+    url, metadata: ConfigDirector::Metadata.new,
+    rejections_in_a_row: ConfigDirector::Internal::Connection::RejectionsInARow.new, **timing_when_not_the_protocol
+  )
     transport = described_class.new(
       endpoint: ConfigDirector::Internal::Streaming::StreamEndpoint.new(
         url: url, server_sdk_key: "server-sdk-key", metadata: metadata,
         sdk_identity: ConfigDirector::Internal::Identity::SdkIdentity.of_the_server_sdk
       ),
-      logger: logger, **timing_when_not_the_protocol
+      logger: logger, rejections_in_a_row: rejections_in_a_row, **timing_when_not_the_protocol
     )
     transports_opened << transport
     transport
   end
 
+  def two_rejections_in_a_row
+    rejections_in_a_row = ConfigDirector::Internal::Connection::RejectionsInARow.new
+    2.times do
+      rejections_in_a_row.retry_of_a_failed_request(
+        request_rejected: true, failed_attempts_in_a_row: 1, application_asked_for_the_request: false,
+        random_fraction: 0.5, seconds_the_server_asked_to_wait: nil
+      )
+    end
+    rejections_in_a_row
+  end
+
   def open_transport(url: sdk_server.url, timing: timing_without_pauses, **transport_options)
     transport = transport_to(url, timing: timing, **transport_options)
-    transport.open(report_unrecoverable_error: ->(error) { unrecoverable_errors << error }) do |event_data|
-      event_data_delivered << event_data
-    end
+    transport.open(
+      application_asked_for_the_first_request: true, report_rejection: report_rejection
+    ) { |event_data| event_data_delivered << event_data }
     transport
   end
 
@@ -176,7 +191,7 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
     second_request = sdk_server.next_stream_request
 
     expect(second_request.json["sessionId"]).not_to eq(first_request.json["sessionId"])
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
   end
 
   it "sends a heartbeat for the session of the open stream on every heartbeat interval" do
@@ -315,7 +330,7 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
     sdk_server.next_stream_request
 
     expect(next_pauses_before_reconnecting(1)).to eq([2])
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
   end
 
   it "backs off after a 429 without Retry-After" do
@@ -420,7 +435,9 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
   end
 
   it "waits out the delay before it reconnects" do
-    transport_to(sdk_server.url).open(report_unrecoverable_error: ->(error) { unrecoverable_errors << error }) do |data|
+    transport_to(sdk_server.url).open(
+      application_asked_for_the_first_request: true, report_rejection: report_rejection
+    ) do |data|
       event_data_delivered << data
     end
     sdk_server.next_stream_request.answer(status: 503)
@@ -445,7 +462,7 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
     )
 
     expect(next_pauses_before_reconnecting(2)).to eq([1.5, 3])
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
   end
 
   it "starts the attempt count over once a stream has opened" do
@@ -476,7 +493,7 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
     open_transport(url: ScriptedSdkServer.url_nothing_listens_on)
 
     expect(next_pauses_before_reconnecting(3)).to eq([1.5, 3, 6])
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
     expect(logger.messages_at(:error)).to be_empty
   end
 
@@ -490,40 +507,105 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
     expect(next_pauses_before_reconnecting(1)).to eq([1.5])
   end
 
-  it "stops for good after a 401, with one error log and one connection error whose status is 401" do
+  it "reports a rejected connect in full and tries again after the wait of the rejection schedule" do
     open_transport
 
     sdk_server.next_stream_request.answer(status: 401)
-    error = unrecoverable_errors.pop(timeout: 5)
-    wait_until_no_sdk_thread_is_alive
+    rejection = rejections_reported.pop(timeout: 5)
+    pause_before_the_retry = next_pauses_before_reconnecting(1)
+    retried_request = sdk_server.next_stream_request
 
-    expect(error).to be_a(ConfigDirector::ConfigDirectorConnectionError)
-    expect(error.status).to eq(401)
-    expect(error.message).to eq(
-      "Connection failed with status: 401. This is an unrecoverable error, will not attempt to reconnect."
-    )
+    expect(rejection).to be_a(ConfigDirector::ConfigDirectorConnectionError)
+    expect(rejection.status).to eq(401)
+    expect(rejection.message).to eq("Connection failed with status: 401. The client will try again in 45 seconds.")
     expect(logger.messages_at(:error)).to eq(
-      ["[StreamingTransport] Connection failed with status: 401. " \
-       "This is an unrecoverable error, will not attempt to reconnect."]
+      ["[StreamingTransport] Connection failed with status: 401. The client will try again in 45 seconds."]
     )
-    expect(unrecoverable_errors).to be_empty
-    expect(sdk_threads_alive).to be_empty
-    expect(pauses_before_reconnecting).to be_empty
-    expect(sdk_server.receives_a_request_to?("/server/sse/v1", within: 0)).to be(false)
+    expect(pause_before_the_retry).to eq([45])
+    expect(retried_request.json["serverSdkKey"]).to eq("server-sdk-key")
   end
 
-  it "stops for good when a reconnection is answered with a 403" do
+  it "logs each later rejection in a row as one warning naming the next wait, and reports it to no one" do
+    open_transport
+
+    answer_stream_requests_with_status(403, times: 3)
+    pauses = next_pauses_before_reconnecting(3)
+
+    expect(pauses).to eq([45, 90, 180])
+    expect(logger.messages_at(:warn)).to eq(
+      ["[StreamingTransport] Connection failed with status: 403 again. The client will try again in 2 minutes.",
+       "[StreamingTransport] Connection failed with status: 403 again. The client will try again in 3 minutes."]
+    )
+    expect(logger.messages_at(:error).length).to eq(1)
+    expect(rejections_reported.size).to eq(1)
+  end
+
+  it "counts the rejections in a row across a failure that is not a rejection" do
+    open_transport
+
+    sdk_server.next_stream_request.answer(status: 401)
+    sdk_server.next_stream_request.answer(status: 503)
+    sdk_server.next_stream_request.answer(status: 401)
+
+    expect(next_pauses_before_reconnecting(3)).to eq([45, 3, 90])
+    expect(rejections_reported.size).to eq(1)
+  end
+
+  it "starts the rejection schedule over and reports the next rejection in full once a stream has opened" do
+    open_transport
+    sdk_server.next_stream_request.answer(status: 401)
+    stream_request = sdk_server.next_stream_request
+    stream_request.open_event_stream
+
+    stream_request.drop
+    sdk_server.next_stream_request.answer(status: 401)
+
+    expect(next_pauses_before_reconnecting(3)).to eq([45, 1.5, 45])
+    expect(Array.new(2) { rejections_reported.pop(timeout: 5)&.status }).to eq([401, 401])
+    expect(logger.messages_at(:warn)).to be_empty
+  end
+
+  it "reports a rejected reconnection in full after an open stream dropped" do
     first_request = open_stream_of_a_new_transport
     first_request.drop
 
     sdk_server.next_stream_request.answer(status: 403)
-    error = unrecoverable_errors.pop(timeout: 5)
-    wait_until_no_sdk_thread_is_alive
+    rejection = rejections_reported.pop(timeout: 5)
 
-    expect(error.status).to eq(403)
-    expect(sdk_threads_alive).to be_empty
-    expect(next_pauses_before_reconnecting(1)).to eq([1.5])
-    expect(pauses_before_reconnecting).to be_empty
+    expect(rejection.status).to eq(403)
+    expect(next_pauses_before_reconnecting(2)).to eq([1.5, 45])
+  end
+
+  it "reports in full the rejection of a first request the application asked for, in a run of rejections" do
+    transport = transport_to(
+      sdk_server.url, timing: timing_without_pauses, rejections_in_a_row: two_rejections_in_a_row
+    )
+
+    transport.open(application_asked_for_the_first_request: true, report_rejection: report_rejection) do |data|
+      event_data_delivered << data
+    end
+    sdk_server.next_stream_request.answer(status: 401)
+    rejection = rejections_reported.pop(timeout: 5)
+
+    expect(rejection.message).to eq("Connection failed with status: 401. The client will try again in 3 minutes.")
+    expect(next_pauses_before_reconnecting(1)).to eq([180])
+  end
+
+  it "logs as a warning the rejection of a first request no one asked for, in a run of rejections" do
+    transport = transport_to(
+      sdk_server.url, timing: timing_without_pauses, rejections_in_a_row: two_rejections_in_a_row
+    )
+
+    transport.open(application_asked_for_the_first_request: false, report_rejection: report_rejection) do |data|
+      event_data_delivered << data
+    end
+    sdk_server.next_stream_request.answer(status: 401)
+
+    expect(next_pauses_before_reconnecting(1)).to eq([180])
+    expect(logger.messages_at(:warn)).to eq(
+      ["[StreamingTransport] Connection failed with status: 401 again. The client will try again in 3 minutes."]
+    )
+    expect(rejections_reported).to be_empty
   end
 
   it "ends without a reconnection or an error after a 204" do
@@ -534,12 +616,14 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
 
     expect(sdk_threads_alive).to be_empty
     expect(pauses_before_reconnecting).to be_empty
-    expect(unrecoverable_errors).to be_empty
+    expect(rejections_reported).to be_empty
     expect(logger.messages_at(:warn) + logger.messages_at(:error)).to be_empty
   end
 
   it "logs one error and keeps the stream open when the code an event is delivered to raises" do
-    transport_to(sdk_server.url).open(report_unrecoverable_error: ->(error) { unrecoverable_errors << error }) do |data|
+    transport_to(sdk_server.url).open(
+      application_asked_for_the_first_request: true, report_rejection: report_rejection
+    ) do |data|
       raise ArgumentError, "not a payload" if data == "not a payload"
 
       event_data_delivered << data
@@ -641,7 +725,8 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
     delivery_released = Queue.new
     deliveries = Queue.new
     transport = transport_to(sdk_server.url)
-    transport.open(report_unrecoverable_error: ->(error) { unrecoverable_errors << error }) do |_event_data|
+    transport.open(application_asked_for_the_first_request: true,
+                   report_rejection: report_rejection) do |_event_data|
       deliveries << :started
       delivery_released.pop
       deliveries << :finished
@@ -680,7 +765,8 @@ RSpec.describe ConfigDirector::Internal::Streaming::StreamingTransport do
 
   it "stops for good when the code an event is delivered to closes it" do
     transport = transport_to(sdk_server.url)
-    transport.open(report_unrecoverable_error: ->(error) { unrecoverable_errors << error }) do |event_data|
+    transport.open(application_asked_for_the_first_request: true,
+                   report_rejection: report_rejection) do |event_data|
       transport.close
       event_data_delivered << event_data
     end

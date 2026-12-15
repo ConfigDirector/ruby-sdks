@@ -67,6 +67,13 @@ module ConfigDirector
           ).tap { discard_the_queued_events }
         end
 
+        def discard_everything_held
+          discard_the_queued_events
+          @invalid_context_submissions.discard
+        end
+
+        private
+
         def discard_the_queued_events
           @evaluations = []
           @evaluations_collected_since = nil
@@ -76,14 +83,11 @@ module ConfigDirector
           @tracked_event_queue.discard
         end
 
-        private
-
         def leave_to_the_parent_process_what_it_collected
           return if @collecting_process_id == Process.pid
 
           @collecting_process_id = Process.pid
-          discard_the_queued_events
-          @invalid_context_submissions.discard
+          discard_everything_held
         end
 
         def capture_or_count_over_a_size_limit(reported_context)

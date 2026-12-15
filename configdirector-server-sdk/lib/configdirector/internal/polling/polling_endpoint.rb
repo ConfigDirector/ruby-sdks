@@ -27,8 +27,8 @@ module ConfigDirector
           )
         end
 
-        def refusal_detail_in(answer_body)
-          RefusalDetail.of(answer_body, server_sdk_key_to_hide: @server_sdk_key)
+        def rejection_detail_in(answer_body)
+          RejectionDetail.of(answer_body, server_sdk_key_to_hide: @server_sdk_key)
         end
       end
     end

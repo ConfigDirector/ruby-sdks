@@ -32,12 +32,13 @@ module ConfigDirector
     # The details of a read carry the name of the variation served as their +variant+, or the ID of the value
     # served when it has no named variation.
     #
-    # If no config arrives within the connection timeout, or ConfigDirector refuses the server SDK key,
+    # If no config arrives within the connection timeout, or ConfigDirector rejects the server SDK key,
     # initialization fails: +set_provider_and_wait+ raises +OpenFeature::SDK::ProviderInitializationError+ with
     # the error code +PROVIDER_NOT_READY+, the provider reports the +ERROR+ status, and reads return their in-code
     # default value with +PROVIDER_NOT_READY+. The provider keeps connecting, and reports +READY+ once config
-    # arrives. To start without waiting for ConfigDirector, register the provider with +set_provider+, which
-    # initializes it in the background, or rescue the error.
+    # arrives. After a rejected key it retries with longer waits, from about a minute up to an hour. To start
+    # without waiting for ConfigDirector, register the provider with +set_provider+, which initializes it in the
+    # background, or rescue the error.
     #
     # In offline mode, with <tt>connection: ConfigDirector::ConnectionOptions.new(mode: "offline", ...)</tt>, the
     # provider never connects to ConfigDirector and needs no server SDK key. It serves the values of a JSON file or
@@ -98,7 +99,7 @@ module ConfigDirector
       #
       # @return [void]
       # @raise [OpenFeature::SDK::EvaluationError] with the error code +PROVIDER_NOT_READY+, when no config arrives
-      #   within the connection timeout or ConfigDirector refuses the server SDK key
+      #   within the connection timeout or ConfigDirector rejects the server SDK key
       # @raise [ConfigDirector::ConfigDirectorInitializationError] in offline mode, when the offline values cannot
       #   be loaded
       def init

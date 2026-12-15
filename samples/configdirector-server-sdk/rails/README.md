@@ -119,7 +119,7 @@ none.
 
 **Initialization is explicit and non-fatal.** `init` waits for the first values, up to `CONFIGDIRECTOR_TIMEOUT`
 seconds. When none arrive in time it logs a warning and returns, and every read returns its in-code default value
-until values arrive. When ConfigDirector refuses the server SDK key it logs an error and returns at once. The sample
+until values arrive. When ConfigDirector rejects the server SDK key it logs an error and returns at once. The sample
 logs whether the client is ready once it has created it. Creating the client makes no network call.
 
 **In-code default values are the fallback.** Every `get_value` call passes the value to serve when ConfigDirector
@@ -206,7 +206,7 @@ the module, so the next example starts without one.
 
 ## Running without a server SDK key
 
-Without `CONFIGDIRECTOR_SERVER_KEY` the sample creates its client with `fake-sample-key`. ConfigDirector refuses
+Without `CONFIGDIRECTOR_SERVER_KEY` the sample creates its client with `fake-sample-key`. ConfigDirector rejects
 that key, so the client logs an error and stays not ready, and every config falls back to the in-code default value
 this app passes in:
 

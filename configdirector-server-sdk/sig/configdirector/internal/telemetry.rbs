@@ -3,7 +3,7 @@ module ConfigDirector
     module Telemetry
       type wire_event = Hash[Symbol, untyped]
 
-      type report_answer_kind = :accepted | :refused | :refused_unrecoverably | :unanswered
+      type report_answer_kind = :accepted | :failed_with_a_status | :rejected | :unanswered
 
       type invalid_context_recording = :new_kind_sample
                                      | :known_kind_sample
@@ -411,9 +411,11 @@ module ConfigDirector
 
         def taken_for_a_report: () -> TelemetryReport
 
-        def discard_the_queued_events: () -> void
+        def discard_everything_held: () -> void
 
         private
+
+        def discard_the_queued_events: () -> void
 
         def leave_to_the_parent_process_what_it_collected: () -> void
 
@@ -521,11 +523,15 @@ module ConfigDirector
         attr_reader seconds_before_the_first_report: seconds
         attr_reader seconds_between_reports: seconds
         attr_reader seconds_a_report_may_take: seconds
+        attr_reader random_fraction: ^() -> Float
+        attr_reader pause_before_the_next_turn: ^(seconds seconds) -> void
 
         def self.new: (
           seconds_before_the_first_report: seconds,
           seconds_between_reports: seconds,
-          seconds_a_report_may_take: seconds
+          seconds_a_report_may_take: seconds,
+          random_fraction: ^() -> Float,
+          pause_before_the_next_turn: ^(seconds seconds) -> void
         ) -> instance
 
         def self.of_a_client_reporting_every: (seconds seconds_between_reports) -> ReportTiming
@@ -535,7 +541,7 @@ module ConfigDirector
         ACCEPTED_STATUSES: Range[Integer]
         REPORT_TOO_LARGE_STATUS: Integer
         TOO_MANY_REQUESTS_STATUS: Integer
-        STATUSES_THAT_END_TELEMETRY: Array[Integer]
+        STATUSES_OF_A_REJECTED_REPORT: Array[Integer]
 
         attr_reader kind: report_answer_kind
         attr_reader status: Integer?
@@ -575,7 +581,6 @@ module ConfigDirector
       end
 
       class EventReporter
-        WHAT_FOLLOWS_BY_ANSWER_KIND: Hash[Symbol, Symbol]
         LOG_BY_ANSWER_KIND: Hash[Symbol, ^(Logging::ClientLog log, ReportAnswer answer) -> void]
         LOG_BY_BOUNDED_REPORT_OUTCOME: Hash[Symbol, ^(Logging::ClientLog log, BoundedTelemetryReport bounded_report) -> void]
 
@@ -584,19 +589,17 @@ module ConfigDirector
 
         def initialize: (TelemetryEndpoint endpoint, _Logger & Object logger) -> void
 
-        def what_follows_delivering: (TelemetryReport report) -> Symbol
+        def answer_to_delivering: (TelemetryReport report) -> ReportAnswer
       end
 
       class ReportSchedule
         @timing: ReportTiming
         @lock: Thread::Mutex
-        @no_longer_waiting_for_the_next_report: Thread::ConditionVariable
-        @stopped: bool
-        @thread: Thread?
+        @thread: StoppableThread?
 
         def initialize: (ReportTiming timing) -> void
 
-        def start: () { () -> void } -> void
+        def start: () { () -> seconds } -> void
 
         def stop: () -> void
 
@@ -604,9 +607,7 @@ module ConfigDirector
 
         private
 
-        def send_a_report_on_every_interval: (^() -> void send_a_report) -> void
-
-        def stopped_within?: (seconds seconds) -> bool
+        def take_a_turn_after_each_pause: (^() -> seconds take_a_turn) -> void
       end
 
       class DiscardedTelemetry
@@ -628,14 +629,12 @@ module ConfigDirector
       class ReportedTelemetry
         include _ClientTelemetry
 
-        COLLECTS_BY_REPORTING: Hash[Symbol, bool]
-
         @reporter: EventReporter
         @collected_telemetry: CollectedTelemetry
         @schedule: ReportSchedule
         @log: Logging::ClientLog
         @lock: Thread::Mutex
-        @reporting: Symbol
+        @reporting: ReportingState
 
         def self.for_a_client_with: (
           server_sdk_key: String,
@@ -660,18 +659,61 @@ module ConfigDirector
           reporter: EventReporter,
           collected_telemetry: CollectedTelemetry,
           schedule: ReportSchedule,
+          timing: ReportTiming,
           logger: _Logger & Object
         ) -> void
 
         private
 
-        def start_the_schedule_when_reporting_on_it: () -> void
+        def start_the_schedule_when_it_runs: () -> void
 
-        def report_what_was_collected: () -> void
+        def take_the_turn_on_the_schedule: () -> seconds
+
+        def report_taken_at_this_turn: () -> TelemetryReport?
 
         def send_to_the_endpoint: (TelemetryReport report) -> void
+      end
 
-        def stop_collecting: () -> void
+      class ReportingState
+        COLLECTS_BY_REPORTING: Hash[Symbol, bool]
+        SCHEDULE_RUNS_BY_REPORTING: Hash[Symbol, bool]
+        TURN_ON_THE_SCHEDULE_BY_REPORTING: Hash[Symbol, Symbol]
+        PAUSED_BY_REPORTING: Hash[Symbol, bool]
+        REPORTING_ONCE_STARTED_BY_REPORTING: Hash[Symbol, Symbol]
+        REPORTING_IN_A_FORKED_PROCESS_BY_REPORTING: Hash[Symbol, Symbol]
+
+        @timing: ReportTiming
+        @collected_telemetry: CollectedTelemetry
+        @log: Logging::ClientLog
+        @reporting: Symbol
+        @rejected_reports_in_a_row: Integer
+        @pause_seconds: seconds
+
+        def initialize: (timing: ReportTiming, collected_telemetry: CollectedTelemetry, log: Logging::ClientLog) -> void
+
+        def collects?: () -> bool
+
+        def schedule_runs?: () -> bool
+
+        def turn_on_the_schedule: () -> Symbol
+
+        def seconds_before_the_next_turn: () -> seconds
+
+        def start: () -> void
+
+        def resume_in_a_forked_process: () -> void
+
+        def close: () -> void
+
+        def collect_again_after_the_pause: () -> void
+
+        def take_in: (ReportAnswer answer) -> void
+
+        private
+
+        def take_in_a_report_rejected_with: (Integer? status) -> void
+
+        def pause_after_the_rejected_report: (String rejection_in_words) -> void
       end
     end
   end

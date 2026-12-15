@@ -93,7 +93,7 @@ the evaluation that `evaluate` returns and that `config_evaluated` handlers rece
 | `replace_values(values)` | Replaces every stored value, cancels a hold or a failure that no `init` has used yet, and delivers a full update. Use it to reset a test client shared between tests. |
 | `hold_initialization` | The next `init` waits until another thread calls `complete_initialization` or `fail_initialization`, or until the timeout. `init` blocks, so a test calls it on another thread. |
 | `complete_initialization` | Delivers the stored values to the held `init`, on the calling thread, so the client is ready when the call returns. The held `init` returns once the handlers and watches of those values have run. Called before `init` while a hold is set, it cancels the hold. |
-| `fail_initialization` | Fails the held `init` the way a refused server SDK key does: the client is not ready, an error is logged and the `connection_error` handlers receive a `ConfigDirectorConnectionError` with the status 401, on the calling thread, and then the held `init` returns. Called while no `init` is held, it makes the next `init` fail, which then returns at once. |
+| `fail_initialization` | Fails the held `init` the way a rejected server SDK key does: the client is not ready, an error is logged and the `connection_error` handlers receive a `ConfigDirectorConnectionError` with the status 401, on the calling thread, and then the held `init` returns. Called while no `init` is held, it makes the next `init` fail, which then returns at once. |
 
 The `init` after a failed one serves the stored values, the ones set in the meantime included. A change made while the
 client is not connected, before `init` or after a held or failed one, is stored and reaches the client with the next
@@ -181,8 +181,8 @@ end
 - A held `init` that reaches the timeout logs the SDK's timeout warning, and a client that was not ready stays not ready
   until the next `init`. A client that was ready keeps serving its values through a later held or failed `init`, and
   completing such an `init` calls no `client_ready` handler.
-- Each failed `init` calls the `connection_error` handlers, where a client connected to ConfigDirector calls them at most
-  once.
+- Each failed `init` calls the `connection_error` handlers, as an `init` that ConfigDirector rejects does for a client
+  connected to it.
 - A `close` or an `init` called while an `init` is held, from another thread or from a handler that
   `complete_initialization` or `fail_initialization` runs, returns once the held `init` returns.
 - Watches run for every update that carries their key, whether or not the value changed, as in production.

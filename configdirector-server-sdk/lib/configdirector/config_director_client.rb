@@ -38,9 +38,13 @@ module ConfigDirector
     # values arrive:
     #
     # - When no values arrive in time it logs a warning and returns, and the client keeps trying.
-    # - When ConfigDirector refuses the connection, for example because it does not know the server SDK key,
-    #   it logs an error, calls the +connection_error+ handlers and returns at once. The client does not try
-    #   again, and a later call returns at once.
+    # - When ConfigDirector rejects the connection, for example because it does not know the server SDK key,
+    #   it logs an error naming the status and the wait before the next attempt, calls the +connection_error+
+    #   handlers and returns at once. The client keeps trying after 1, 2, 4, 8, 16 and 32 minutes, then every
+    #   60 minutes, each wait a random length between half that step and the whole step, and starts over at the
+    #   first step once a connection succeeds. In polling mode it waits the longer of that wait and the polling
+    #   interval. Each later rejection in a row logs one warning naming the next wait. A later call tries again
+    #   at once, and a rejection of that attempt is reported in full again.
     # - In polling mode, when the first request for values fails for another reason, it logs an error and
     #   returns at once, and the client asks again after the polling interval.
     #
@@ -212,10 +216,11 @@ module ConfigDirector
     #   values, the first time included.
     # - +:config_evaluated+ handlers are called with a {ConfigEvaluatedEvent} each time {#get_value},
     #   {#evaluate} or a watch evaluates a config, on the thread that read, before the read returns.
-    # - +:connection_error+ handlers are called with a {ConnectionErrorEvent} when ConfigDirector refuses the
-    #   connection, for example because it does not know the server SDK key, and the client will not try
-    #   again. They are called at most once for a client, except for the client of a {Testing::TestClient},
-    #   whose every failed +init+ calls them.
+    # - +:connection_error+ handlers are called with a {ConnectionErrorEvent} when ConfigDirector rejects the
+    #   connection, for example because it does not know the server SDK key. The client keeps trying, so they
+    #   are called for the first rejection in a row and for each rejected attempt that {#init} makes, and a
+    #   later rejection in a row only logs a warning. For the client of a {Testing::TestClient}, every failed
+    #   +init+ calls them.
     #
     # +client_ready+, +configs_updated+ and +connection_error+ handlers run on the thread that received
     # from ConfigDirector. In streaming mode that is a thread of the SDK. In polling mode it is the thread

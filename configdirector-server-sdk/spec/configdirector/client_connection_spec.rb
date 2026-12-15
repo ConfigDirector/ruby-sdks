@@ -42,8 +42,7 @@ RSpec.describe "A client's connection to ConfigDirector" do
     expect(client.ready?).to be(false)
     expect(logger.messages_at(:warn)).to eq(
       ["[ConfigDirectorClient] Timed out waiting for initialization after 0.2s. The client will continue to " \
-       "retry since there were no fatal errors detected. Configs will return the in-code default value until " \
-       "the connection succeeds."]
+       "retry. Configs will return the in-code default value until the connection succeeds."]
     )
     expect(logger.messages_at(:error)).to be_empty
   end
@@ -228,19 +227,6 @@ RSpec.describe "A client's connection to ConfigDirector" do
     expect(client.ready?).to be(false)
     expect(connection_errors).to eq([[401, pending_init]])
     expect(logger.messages_at(:error).length).to eq(1)
-    expect(logger.messages_at(:warn)).to be_empty
-  end
-
-  it "returns from a later init at once, without a warning or a second stream, after the SDK server answered 401" do
-    client = client_connecting_to(sdk_server.url, timeout: 30)
-    initializing = start_init_of(client)
-    sdk_server.next_stream_request.answer(status: 401)
-    initializing.join(10)
-
-    seconds = seconds_taken { client.init }
-
-    expect(seconds).to be < 10
-    expect(sdk_server.receives_a_request_to?(ScriptedSdkServer::STREAM_PATH, within: 0.2)).to be(false)
     expect(logger.messages_at(:warn)).to be_empty
   end
 

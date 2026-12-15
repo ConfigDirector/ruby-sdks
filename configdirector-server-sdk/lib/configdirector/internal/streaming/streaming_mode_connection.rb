@@ -13,22 +13,34 @@ module ConfigDirector
           new(endpoint, logger)
         end
 
-        def initialize(endpoint, logger)
+        def initialize(endpoint, logger, timing: StreamTiming.of_the_protocol)
           @endpoint = endpoint
           @logger = logger
+          @timing = timing
           @log = Logging::ClientLog.new(logger, component: "StreamingTransport")
-          @transport = transport_of_a_new_session
+          @rejections_in_a_row = Connection::RejectionsInARow.new
+          @transport = new_transport
+          @opened_before = false
         end
 
-        def open(report_unrecoverable_error:, &deliver_payload)
-          open_a_stream(report_unrecoverable_error: report_unrecoverable_error, &deliver_payload)
+        def open(report_rejection:, &deliver_payload)
+          case Connection::OpeningAtAnInit.of(opened_before: @opened_before, rejections_in_a_row: @rejections_in_a_row)
+          when :left_open then return :opened_before
+          when :first_opening then @opened_before = true
+          when :opening_again_in_a_run_of_rejections then replace_the_transport
+          end
+          open_a_stream(
+            application_asked_for_the_first_request: true, report_rejection: report_rejection, &deliver_payload
+          )
 
           :values_awaited
         end
 
-        def restart_in_a_forked_process(report_unrecoverable_error:, &deliver_payload)
-          @transport = transport_of_a_new_session
-          open_a_stream(report_unrecoverable_error: report_unrecoverable_error, &deliver_payload)
+        def restart_in_a_forked_process(report_rejection:, &deliver_payload)
+          @transport = new_transport
+          open_a_stream(
+            application_asked_for_the_first_request: false, report_rejection: report_rejection, &deliver_payload
+          )
         end
 
         def close
@@ -37,12 +49,22 @@ module ConfigDirector
 
         private
 
-        def transport_of_a_new_session
-          StreamingTransport.new(endpoint: @endpoint, logger: @logger)
+        def replace_the_transport
+          @transport.close
+          @transport = new_transport
         end
 
-        def open_a_stream(report_unrecoverable_error:)
-          @transport.open(report_unrecoverable_error: report_unrecoverable_error) do |event_data|
+        def new_transport
+          StreamingTransport.new(
+            endpoint: @endpoint, logger: @logger, timing: @timing, rejections_in_a_row: @rejections_in_a_row
+          )
+        end
+
+        def open_a_stream(application_asked_for_the_first_request:, report_rejection:)
+          @transport.open(
+            application_asked_for_the_first_request: application_asked_for_the_first_request,
+            report_rejection: report_rejection
+          ) do |event_data|
             payload = payload_or_nothing_in(event_data)
             yield payload unless payload.nil?
           end

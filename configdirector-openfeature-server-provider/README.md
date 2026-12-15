@@ -28,7 +28,7 @@ client = OpenFeature::SDK.build_client
 new_checkout = client.fetch_boolean_value(flag_key: "new-checkout", default_value: false)
 ```
 
-`set_provider_and_wait` waits up to the connection timeout, 3 seconds by default, for config to arrive. If none arrives in time, or ConfigDirector rejects the server SDK key, it raises `OpenFeature::SDK::ProviderInitializationError` with the error code `PROVIDER_NOT_READY`, and OpenFeature reports the `ERROR` status. Reads then return their in-code default values with `PROVIDER_NOT_READY`. After a timeout the provider keeps connecting, and OpenFeature reports `READY` once config arrives.
+`set_provider_and_wait` waits up to the connection timeout, 3 seconds by default, for config to arrive. If none arrives in time, or ConfigDirector rejects the server SDK key, it raises `OpenFeature::SDK::ProviderInitializationError` with the error code `PROVIDER_NOT_READY`, and OpenFeature reports the `ERROR` status. Reads then return their in-code default values with `PROVIDER_NOT_READY`. The provider keeps connecting, and OpenFeature reports `READY` once config arrives. After a rejected key it retries with longer waits, from about a minute up to an hour.
 
 To start without waiting for ConfigDirector, call `OpenFeature::SDK.set_provider` instead, which initializes the provider in the background, or rescue the error:
 

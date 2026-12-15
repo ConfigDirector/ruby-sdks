@@ -339,7 +339,7 @@ module ConfigDirector
 
         def take_in: (Connection::ServerSdkPayload payload) -> void
 
-        def take_in_unrecoverable_error: (ConfigDirectorConnectionError connection_error) -> void
+        def take_in_rejection: (ConfigDirectorConnectionError rejection) -> void
 
         private
 
@@ -356,8 +356,7 @@ module ConfigDirector
         def self.for_a_client_with: (
           mode: String,
           connection_opened: bool,
-          closed: bool,
-          connection_failed_unrecoverably: bool
+          closed: bool
         ) -> Symbol
       end
 
@@ -397,7 +396,6 @@ module ConfigDirector
       end
 
       class ClientConnection
-        CONNECTION_AT_A_LATER_INIT_BY_MODE: Hash[String, Symbol]
         WHAT_FOLLOWS_AN_INIT_WITHOUT_VALUES_BY_MODE: Hash[String, String]
 
         @connection: Connection::_Connection
@@ -407,7 +405,7 @@ module ConfigDirector
         @connection_opened: bool
         @serving_state: ServingState
         @log: Logging::ClientLog
-        @report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+        @report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         @deliver_payload: ^(Connection::ServerSdkPayload payload) -> void
 
         def initialize: (
@@ -420,7 +418,7 @@ module ConfigDirector
           lifecycle: Monitor
         ) -> void
 
-        def open: () -> Symbol?
+        def open: () -> Symbol
 
         def close: () -> void
 
@@ -431,10 +429,6 @@ module ConfigDirector
         def restart_in_a_forked_process: () -> void
 
         private
-
-        def connection_at_this_init: () -> Symbol
-
-        def open_the_connection: () -> Symbol
 
         def what_follows_a_fork: (connection_opened: bool) -> Symbol
 
@@ -451,15 +445,13 @@ module ConfigDirector
         @thread_delivering_the_first_values: Thread?
         @first_values_delivered: bool
         @closed: bool
-        @connection_failed_unrecoverably: bool
+        @rejection_reported: bool
 
         def initialize: (Metadata metadata) -> void
 
         def served_configs: () -> ServedConfigs?
 
         def closed?: () -> bool
-
-        def connection_failed_unrecoverably?: () -> bool
 
         def serve: (Connection::ServerSdkPayload payload) -> [arrival_of_values, ConfigsUpdatedEvent]
 
@@ -469,7 +461,7 @@ module ConfigDirector
 
         def expect_values_from_the_connection: () -> void
 
-        def expect_no_values_from_the_connection: () -> void
+        def take_note_of_a_reported_rejection: () -> void
 
         def leave_the_delivery_of_the_first_values_to_the_parent_process: () -> void
 

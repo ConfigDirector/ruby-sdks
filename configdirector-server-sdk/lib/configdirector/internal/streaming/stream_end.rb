@@ -7,12 +7,21 @@ module ConfigDirector
 
       class StreamEnd
         WHAT_FOLLOWS_BY_KIND = {
-          unreachable: :reconnection_after_a_failed_attempt,
-          refused: :reconnection_after_a_failed_attempt,
-          throttled: :reconnection_after_a_failed_attempt,
-          dropped: :reconnection_after_an_open_stream,
-          refused_unrecoverably: :unrecoverable_error,
+          unreachable: :reconnection,
+          failed_with_a_status: :reconnection,
+          throttled: :reconnection,
+          rejected: :reconnection,
+          dropped: :reconnection,
           ended_without_content: :no_reconnection
+        }.freeze
+
+        REJECTED_BY_KIND = {
+          unreachable: false,
+          failed_with_a_status: false,
+          throttled: false,
+          rejected: true,
+          dropped: false,
+          ended_without_content: false
         }.freeze
 
         SUCCESS_STATUSES = (200..299)
@@ -21,8 +30,8 @@ module ConfigDirector
         CLIENT_ERROR_STATUSES = (400..499)
         MILLISECONDS_PER_SECOND = 1000.0
 
-        private_constant :WHAT_FOLLOWS_BY_KIND, :SUCCESS_STATUSES, :NO_CONTENT_STATUS, :TOO_MANY_REQUESTS_STATUS,
-                         :CLIENT_ERROR_STATUSES, :MILLISECONDS_PER_SECOND
+        private_constant :WHAT_FOLLOWS_BY_KIND, :REJECTED_BY_KIND, :SUCCESS_STATUSES, :NO_CONTENT_STATUS,
+                         :TOO_MANY_REQUESTS_STATUS, :CLIENT_ERROR_STATUSES, :MILLISECONDS_PER_SECOND
 
         def self.stream_opened_by?(status)
           SUCCESS_STATUSES.cover?(status) && status != NO_CONTENT_STATUS
@@ -46,8 +55,8 @@ module ConfigDirector
           when NO_CONTENT_STATUS then without_a_stream(:ended_without_content, status, last_event_id)
           when TOO_MANY_REQUESTS_STATUS
             without_a_stream(:throttled, status, last_event_id, seconds_named_by_retry_after)
-          when CLIENT_ERROR_STATUSES then without_a_stream(:refused_unrecoverably, status, last_event_id)
-          else without_a_stream(:refused, status, last_event_id)
+          when CLIENT_ERROR_STATUSES then without_a_stream(:rejected, status, last_event_id)
+          else without_a_stream(:failed_with_a_status, status, last_event_id)
           end
         end
 
@@ -62,6 +71,10 @@ module ConfigDirector
 
         def what_follows
           WHAT_FOLLOWS_BY_KIND.fetch(kind)
+        end
+
+        def rejected?
+          REJECTED_BY_KIND.fetch(kind)
         end
       end
     end

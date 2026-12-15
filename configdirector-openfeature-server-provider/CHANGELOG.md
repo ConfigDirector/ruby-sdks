@@ -21,6 +21,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   JSON: the config is still evaluated with the context, and the report counts an invalid context submission with
   the reason, as ConfigDirector counted it on arrival until now. The change is in `configdirector-server-sdk`,
   which this release will require.
+- A streaming connection or a poll that ConfigDirector rejects, meaning it answers with a 4xx status other than 429
+  such as a 401 for a server SDK key it does not accept or a 404, no longer ends the connection for the life of the
+  provider. The provider now keeps retrying on a rejection schedule whose steps are 1, 2, 4, 8, 16 and 32 minutes,
+  then 60 minutes every time, counted by the rejections in a row, each wait a random length between half its step and
+  the whole step, and it starts over at the first step once a connection or a poll succeeds. In polling mode the next
+  poll after a rejected one waits the longer of the polling interval and the rejection wait, and polling returns to
+  its interval once a poll is accepted. When a retry is accepted OpenFeature reports `READY` and the provider serves
+  the configs' values, so an application recovers without a restart once the cause is repaired. The change is in
+  `configdirector-server-sdk`, which this release will require.
+- The first rejection in a row is reported as before: `set_provider_and_wait` raises
+  `OpenFeature::SDK::ProviderInitializationError` with the error code `PROVIDER_NOT_READY`, OpenFeature reports the
+  `ERROR` status and an error is logged. The logged message now names the status and the next wait, for example
+  'Connection failed with status: 401. The client will try again in 45 seconds.', where it said the error was
+  unrecoverable. In polling mode the message still carries ConfigDirector's answer in parentheses. Each later
+  rejection in a row logs one warning naming the next wait. The change is in `configdirector-server-sdk`, which this
+  release will require.
+- A telemetry report that ConfigDirector rejects, meaning it answers with a 4xx status other than 413 and 429, no
+  longer ends telemetry for the life of the provider. The provider now pauses telemetry for the wait of the same
+  schedule, counted by the rejected reports in a row: it discards the telemetry it holds, collects and sends nothing
+  during the pause, then collects again when the pause is over and sends its next report one flush interval later.
+  The count starts over once a report is accepted. Evaluations and tracked events during a pause are not reported
+  and are not counted as dropped. Each rejected report logs one warning naming the pause, for example 'A telemetry
+  report was rejected with status 401. Telemetry is paused for 45 seconds.', where it said no more telemetry data
+  would be sent. A report rejected while the provider is closing logs the warning without a pause. While telemetry
+  is paused, the error for a context with an invalid kind is logged once per kind for the pause, and again after
+  it; it was logged once for the rest of the process after telemetry ended. The change is in
+  `configdirector-server-sdk`, which this release will require.
 
 ### Fixed
 

@@ -6,12 +6,14 @@ module ConfigDirector
         attr_reader seconds_a_poll_may_take: seconds
         attr_reader pause_before_the_next_poll: ^(seconds seconds) -> void
         attr_reader monotonic_seconds: ^() -> Float
+        attr_reader random_fraction: ^() -> Float
 
         def self.new: (
           seconds_between_polls: seconds,
           seconds_a_poll_may_take: seconds,
           pause_before_the_next_poll: ^(seconds seconds) -> void,
-          monotonic_seconds: ^() -> Float
+          monotonic_seconds: ^() -> Float,
+          random_fraction: ^() -> Float
         ) -> instance
 
         def self.on_the_clock_of_the_process: (
@@ -20,7 +22,7 @@ module ConfigDirector
         ) -> PollTiming
       end
 
-      module RefusalDetail
+      module RejectionDetail
         MAXIMUM_BYTES: Integer
         ESCAPES_THAT_SCRIPT_SAFE_JSON_ADDS: Hash[String, String]
 
@@ -33,15 +35,15 @@ module ConfigDirector
                             | :unchanged
                             | :unanswered
                             | :timed_out
-                            | :refused
+                            | :failed_with_a_status
                             | :throttled
                             | :unreadable
-                            | :refused_unrecoverably
+                            | :rejected
 
       class PollAnswer < Data
         WHAT_FOLLOWS_BY_KIND: Hash[Symbol, Symbol]
         SENT_AGAIN_AT_ONCE_BY_KIND: Hash[Symbol, bool]
-        LONGEST_WAIT_THE_SERVER_CAN_ASK_FOR_SECONDS: Integer
+        REJECTED_BY_KIND: Hash[Symbol, bool]
 
         attr_reader kind: poll_answer_kind
         attr_reader payload_text: String?
@@ -67,11 +69,11 @@ module ConfigDirector
 
         def self.timed_out: (String description_of_the_deadline_having_passed) -> PollAnswer
 
-        def self.refused: (Integer status) -> PollAnswer
+        def self.failed_with_a_status: (Integer status) -> PollAnswer
 
         def self.throttled: (Integer status, seconds? seconds_named_by_retry_after) -> PollAnswer
 
-        def self.refused_unrecoverably: (Integer status, detail: String) -> PollAnswer
+        def self.rejected: (Integer status, detail: String) -> PollAnswer
 
         def self.unreadable: (String cause) -> PollAnswer
 
@@ -86,7 +88,7 @@ module ConfigDirector
 
         def sent_again_at_once?: () -> bool
 
-        def seconds_before_the_next_poll: (seconds seconds_between_polls) -> seconds
+        def rejected?: () -> bool
       end
 
       class PollingEndpoint
@@ -106,7 +108,7 @@ module ConfigDirector
 
         def json_post_of_a_poll: (session_id: String, last_update_timestamp: String?) -> Net::HTTP::Post
 
-        def refusal_detail_in: (String answer_body) -> String
+        def rejection_detail_in: (String answer_body) -> String
       end
 
       class PollRequest
@@ -149,7 +151,7 @@ module ConfigDirector
 
         def retry_after_seconds_in: (Net::HTTPResponse response) -> seconds?
 
-        def refusal_detail: () -> String
+        def rejection_detail: () -> String
       end
 
       class PollingSession
@@ -158,42 +160,62 @@ module ConfigDirector
         @log: Logging::ClientLog
         @session_id: String
         @last_update_timestamp: String?
+        @rejections_in_a_row: Connection::RejectionsInARow
         @seconds_before_the_next_poll: seconds
 
         def initialize: (
           endpoint: PollingEndpoint,
           timing: PollTiming,
           log: Logging::ClientLog,
+          rejections_in_a_row: Connection::RejectionsInARow,
+          ?session_id: String,
           ?last_update_timestamp: String?
         ) -> void
 
         def poll: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          application_asked_for_the_poll: bool,
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (String payload_text) -> void } -> Symbol
 
         def session_of_a_forked_process: () -> PollingSession
 
-        def poll_at_once_and_on_every_interval: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
-        ) { (String payload_text) -> void } -> void
+        def session_continued_by_a_later_init: () -> PollingSession
 
         def poll_on_every_interval: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (String payload_text) -> void } -> void
 
         private
+
+        def session_with_the_id: (String session_id) -> PollingSession
 
         def answer_retried_once_when_unanswered: () -> PollAnswer
 
         def answer_before: (Connection::RequestDeadline deadline) -> PollAnswer
 
-        def deliver: (PollAnswer answer) { (String payload_text) -> void } -> Symbol
-
-        def log_the_failure_of: (PollAnswer answer) -> void
-
-        def log_and_report_the_unrecoverable_error_of: (
+        def deliver: (
           PollAnswer answer,
-          ^(ConfigDirectorConnectionError unrecoverable_error) -> void report_unrecoverable_error
+          bool application_asked_for_the_poll,
+          ^(ConfigDirectorConnectionError rejection) -> void report_rejection
+        ) { (String payload_text) -> void } -> Symbol
+
+        def take_note_of_the_accepted_poll: () -> void
+
+        def retry_after_the_failure_of: (
+          PollAnswer answer,
+          bool application_asked_for_the_poll,
+          ^(ConfigDirectorConnectionError rejection) -> void report_rejection
+        ) -> void
+
+        def retry_of_the_failed_poll: (
+          PollAnswer answer,
+          bool application_asked_for_the_poll
+        ) -> Connection::RetryOfAFailedRequest
+
+        def report_the_rejection: (
+          PollAnswer answer,
+          Connection::RetryOfAFailedRequest retry_of_the_poll,
+          ^(ConfigDirectorConnectionError rejection) -> void report_rejection
         ) -> void
       end
 
@@ -205,14 +227,21 @@ module ConfigDirector
         @closed: bool
         @polling_thread: StoppableThread?
 
-        def initialize: (endpoint: PollingEndpoint, timing: PollTiming, logger: _Logger & Object) -> void
+        def initialize: (
+          endpoint: PollingEndpoint,
+          timing: PollTiming,
+          logger: _Logger & Object,
+          rejections_in_a_row: Connection::RejectionsInARow
+        ) -> void
 
         def open: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (String payload_text) -> void } -> Symbol
 
+        def continue_the_session_without_its_polling_thread: () -> void
+
         def restart_in_a_forked_process: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (String payload_text) -> void } -> void
 
         def close: () -> void
@@ -220,8 +249,10 @@ module ConfigDirector
         private
 
         def poll_on_every_interval_unless_closed: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (String payload_text) -> void } -> void
+
+        def stop_and_join: (StoppableThread? polling_thread) -> void
 
         def start_the_polling_thread_unless_closed: () { () -> void } -> void
       end
@@ -230,11 +261,13 @@ module ConfigDirector
         include Connection::_Connection
         extend Connection::_ConnectionOfAMode
 
-        OPENING_BY_WHAT_FOLLOWS_THE_FIRST_POLL: Hash[Symbol, Symbol]
+        OPENING_BY_WHAT_FOLLOWS_THE_POLL: Hash[Symbol, Symbol]
 
+        @rejections_in_a_row: Connection::RejectionsInARow
         @transport: PollingTransport
+        @opened_before: bool
 
-        def initialize: (PollingTransport transport) -> void
+        def initialize: (endpoint: PollingEndpoint, timing: PollTiming, logger: _Logger & Object) -> void
       end
     end
   end

@@ -23,9 +23,9 @@ module ConfigDirector
           end
         end
 
-        def take_in_unrecoverable_error(connection_error)
-          @serving_state.expect_no_values_from_the_connection
-          @event_handlers.deliver_connection_error(connection_error)
+        def take_in_rejection(rejection)
+          @serving_state.take_note_of_a_reported_rejection
+          @event_handlers.deliver_connection_error(rejection)
         end
 
         private

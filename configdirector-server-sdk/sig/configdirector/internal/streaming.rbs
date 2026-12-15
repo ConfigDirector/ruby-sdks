@@ -23,6 +23,10 @@ module ConfigDirector
 
       def initialize: (Thread thread) -> void
 
+      def current?: () -> bool
+
+      def alive?: () -> bool
+
       def stop: () -> void
 
       def join_within: (seconds seconds) -> void
@@ -70,27 +74,16 @@ module ConfigDirector
         def heartbeat_request: (session_id: String) -> Net::HTTP::Post
       end
 
-      module ReconnectionDelay
-        MAXIMUM_BACKOFF_EXPONENT: Integer
-        SHORTEST_WAIT_THE_SERVER_CAN_ASK_FOR_SECONDS: Integer
-        LONGEST_WAIT_THE_SERVER_CAN_ASK_FOR_SECONDS: Integer
-
-        def self.seconds_before_attempt: (
-          Integer attempt,
-          seconds_the_server_asked_to_wait: seconds?,
-          random_fraction: Float
-        ) -> seconds
-      end
-
       type stream_end_kind = :unreachable
-                           | :refused
+                           | :failed_with_a_status
                            | :throttled
+                           | :rejected
                            | :dropped
-                           | :refused_unrecoverably
                            | :ended_without_content
 
       class StreamEnd < Data
         WHAT_FOLLOWS_BY_KIND: Hash[Symbol, Symbol]
+        REJECTED_BY_KIND: Hash[Symbol, bool]
         SUCCESS_STATUSES: Range[Integer]
         NO_CONTENT_STATUS: Integer
         TOO_MANY_REQUESTS_STATUS: Integer
@@ -131,6 +124,8 @@ module ConfigDirector
         ) -> StreamEnd
 
         def what_follows: () -> Symbol
+
+        def rejected?: () -> bool
       end
 
       class StreamConnection
@@ -193,18 +188,21 @@ module ConfigDirector
         @timing: StreamTiming
         @heartbeats: Heartbeats
         @log: Logging::ClientLog
-        @attempt: Integer
+        @rejections_in_a_row: Connection::RejectionsInARow
+        @failed_attempts_in_a_row: Integer
         @last_event_id: String
 
         def initialize: (
           endpoint: StreamEndpoint,
           timing: StreamTiming,
           heartbeats: Heartbeats,
-          log: Logging::ClientLog
+          log: Logging::ClientLog,
+          rejections_in_a_row: Connection::RejectionsInARow
         ) -> void
 
         def keep_open: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          application_asked_for_the_first_request: bool,
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (String event_data) -> void } -> void
 
         private
@@ -215,12 +213,26 @@ module ConfigDirector
 
         def deliver: (String event_data) { (String event_data) -> void } -> void
 
-        def stop_for_good: (
-          Integer? status,
-          ^(ConfigDirectorConnectionError unrecoverable_error) -> void report_unrecoverable_error
+        def pause_after_the_failed_attempt: (
+          StreamEnd stream_end,
+          bool application_asked_for_the_request,
+          ^(ConfigDirectorConnectionError rejection) -> void report_rejection
         ) -> void
 
-        def pause_before_attempt: (Integer attempt, StreamEnd stream_end) -> void
+        def retry_of_the_failed_attempt: (
+          StreamEnd stream_end,
+          bool application_asked_for_the_request
+        ) -> Connection::RetryOfAFailedRequest
+
+        def report_the_rejection: (
+          StreamEnd stream_end,
+          Connection::RetryOfAFailedRequest retry_of_the_request,
+          ^(ConfigDirectorConnectionError rejection) -> void report_rejection
+        ) -> void
+
+        def warn_of_the_rejection: (StreamEnd stream_end, Connection::RetryOfAFailedRequest retry_of_the_request) -> void
+
+        def log_the_reconnect_attempt: (Connection::RetryOfAFailedRequest retry_of_the_request) -> void
       end
 
       class StreamingTransport
@@ -231,10 +243,16 @@ module ConfigDirector
         @lock: Thread::Mutex
         @threads: Array[StoppableThread]
 
-        def initialize: (endpoint: StreamEndpoint, logger: _Logger & Object, ?timing: StreamTiming) -> void
+        def initialize: (
+          endpoint: StreamEndpoint,
+          logger: _Logger & Object,
+          rejections_in_a_row: Connection::RejectionsInARow,
+          ?timing: StreamTiming
+        ) -> void
 
         def open: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          application_asked_for_the_first_request: bool,
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (String event_data) -> void } -> void
 
         def close: () -> void
@@ -246,17 +264,23 @@ module ConfigDirector
 
         @endpoint: StreamEndpoint
         @logger: _Logger & Object
+        @timing: StreamTiming
         @log: Logging::ClientLog
+        @rejections_in_a_row: Connection::RejectionsInARow
         @transport: StreamingTransport
+        @opened_before: bool
 
-        def initialize: (StreamEndpoint endpoint, _Logger & Object logger) -> void
+        def initialize: (StreamEndpoint endpoint, _Logger & Object logger, ?timing: StreamTiming) -> void
 
         private
 
-        def transport_of_a_new_session: () -> StreamingTransport
+        def replace_the_transport: () -> void
+
+        def new_transport: () -> StreamingTransport
 
         def open_a_stream: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          application_asked_for_the_first_request: bool,
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (Connection::ServerSdkPayload payload) -> void } -> void
 
         def payload_or_nothing_in: (String event_data) -> Connection::ServerSdkPayload?

@@ -3,11 +3,11 @@ module ConfigDirector
     module Connection
       interface _Connection
         def open: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (ServerSdkPayload payload) -> void } -> Symbol
 
         def restart_in_a_forked_process: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (ServerSdkPayload payload) -> void } -> void
 
         def close: () -> void
@@ -270,7 +270,7 @@ module ConfigDirector
       end
 
       class InMemoryConnection
-        REFUSAL_MESSAGE: String
+        REJECTION_MESSAGE: String
 
         @values: TestClientValues
         @log: Logging::ClientLog
@@ -278,7 +278,7 @@ module ConfigDirector
         @initializations: TestClientInitializations
         @payloads_delivered_in_turn: PayloadsDeliveredInTurn
         @deliver_payload: ^(ServerSdkPayload payload) -> void
-        @report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+        @report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
 
         def initialize: (untyped values, timeout_seconds: seconds, logger: _Logger & Object) -> void
 
@@ -295,7 +295,7 @@ module ConfigDirector
         def fail_initialization: () -> nil
 
         def open: (
-          report_unrecoverable_error: ^(ConfigDirectorConnectionError unrecoverable_error) -> void
+          report_rejection: ^(ConfigDirectorConnectionError rejection) -> void
         ) { (ServerSdkPayload payload) -> void } -> Symbol
 
         def restart_in_a_forked_process: (**untyped) { (ServerSdkPayload payload) -> void } -> void
@@ -308,13 +308,13 @@ module ConfigDirector
 
         def deliver_the_stored_values: () -> :values_awaited
 
-        def refuse_the_initialization: () -> :first_attempt_failed
+        def reject_the_initialization: () -> :first_attempt_failed
 
         def what_follows_the_held_initialization: () -> Symbol
 
         def deliver_the_values_to_the_held_initialization: () -> nil
 
-        def report_the_refusal: () -> void
+        def report_the_rejection: () -> void
 
         def add_if_connected: (ServerSdkPayload payload) -> void
 
@@ -383,6 +383,123 @@ module ConfigDirector
         ASCII_DIGITS: Regexp
 
         def self.seconds_to_wait: (String? header_value, Time now) -> seconds?
+      end
+
+      type retry_of_a_failed_request_kind = :rejection_reported_in_full
+                                          | :rejection_logged_as_a_warning
+                                          | :another_failure
+
+      class RetryOfAFailedRequest < Data
+        MILLISECONDS_PER_SECOND: Integer
+        MILLISECONDS_PER_MINUTE: Integer
+        DOUBLING_REJECTION_STEPS_MINUTES: Array[Integer]
+        LONGEST_REJECTION_STEP_MINUTES: Integer
+        LARGEST_RECONNECT_STEP_EXPONENT: Integer
+        SHORTEST_WAIT_THE_SERVER_CAN_ASK_FOR_SECONDS: Integer
+        LONGEST_WAIT_THE_SERVER_CAN_ASK_FOR_SECONDS: Integer
+
+        attr_reader kind: retry_of_a_failed_request_kind
+        attr_reader rejections_in_a_row: Integer
+        attr_reader wait_seconds: seconds
+
+        def self.new: (
+          kind: retry_of_a_failed_request_kind,
+          rejections_in_a_row: Integer,
+          wait_seconds: seconds
+        ) -> instance
+
+        def self.after_a_failed_request: (
+          request_rejected: bool,
+          rejections_in_a_row_before: Integer,
+          failed_attempts_in_a_row: Integer,
+          application_asked_for_the_request: bool,
+          random_fraction: Float,
+          seconds_the_server_asked_to_wait: seconds?
+        ) -> RetryOfAFailedRequest
+
+        def self.after_a_failed_poll: (
+          poll_rejected: bool,
+          rejections_in_a_row_before: Integer,
+          application_asked_for_the_poll: bool,
+          random_fraction: Float,
+          polling_interval_seconds: seconds,
+          seconds_the_server_asked_to_wait: seconds?
+        ) -> RetryOfAFailedRequest
+
+        def self.wait_seconds_after_rejections_in_a_row: (Integer rejections_in_a_row, Float random_fraction) -> Float
+
+        private def self.after_a_rejection: (
+          Integer rejections_in_a_row_before,
+          bool application_asked_for_the_request,
+          Float random_fraction
+        ) -> RetryOfAFailedRequest
+
+        private def self.seconds_before_reconnecting: (
+          Integer failed_attempts_in_a_row,
+          seconds? seconds_the_server_asked_to_wait,
+          Float random_fraction
+        ) -> seconds
+
+        private def self.seconds_before_polling_again: (
+          seconds polling_interval_seconds,
+          seconds? seconds_the_server_asked_to_wait
+        ) -> seconds
+
+        private def self.wait_seconds_spread_over_a_step_of: (Integer step_milliseconds, Float random_fraction) -> Float
+
+        def error_of_the_rejection: (String rejection_in_words, status: Integer?) -> ConfigDirectorConnectionError
+
+        def warning_of_the_rejection: (String rejection_in_words) -> String
+
+        private
+
+        def next_attempt_in_words: () -> String
+      end
+
+      module WaitInWords
+        SECONDS_PER_MINUTE: Integer
+
+        def self.of: (seconds wait_seconds) -> String
+
+        private def self.count_in_words: (Integer count, String unit) -> String
+      end
+
+      module OpeningAtAnInit
+        def self.of: (
+          opened_before: bool,
+          rejections_in_a_row: RejectionsInARow
+        ) -> (:first_opening | :opening_again_in_a_run_of_rejections | :left_open)
+      end
+
+      class RejectionsInARow
+        @lock: Thread::Mutex
+        @count: Integer
+
+        def initialize: () -> void
+
+        def any?: () -> bool
+
+        def start_over: () -> void
+
+        def retry_of_a_failed_request: (
+          request_rejected: bool,
+          failed_attempts_in_a_row: Integer,
+          application_asked_for_the_request: bool,
+          random_fraction: Float,
+          seconds_the_server_asked_to_wait: seconds?
+        ) -> RetryOfAFailedRequest
+
+        def retry_of_a_failed_poll: (
+          poll_rejected: bool,
+          application_asked_for_the_poll: bool,
+          random_fraction: Float,
+          polling_interval_seconds: seconds,
+          seconds_the_server_asked_to_wait: seconds?
+        ) -> RetryOfAFailedRequest
+
+        private
+
+        def keep_the_count_of: (RetryOfAFailedRequest retry_of_the_request) -> RetryOfAFailedRequest
       end
     end
   end

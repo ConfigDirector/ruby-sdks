@@ -4,14 +4,13 @@ module ConfigDirector
   module Internal
     module Polling
       class PollingModeConnection
-        OPENING_BY_WHAT_FOLLOWS_THE_FIRST_POLL = {
+        OPENING_BY_WHAT_FOLLOWS_THE_POLL = {
           delivery: :values_awaited,
           no_delivery: :values_awaited,
-          error_log: :first_attempt_failed,
-          end_of_polling: :first_attempt_failed
+          retry: :first_attempt_failed
         }.freeze
 
-        private_constant :OPENING_BY_WHAT_FOLLOWS_THE_FIRST_POLL
+        private_constant :OPENING_BY_WHAT_FOLLOWS_THE_POLL
 
         def self.for_a_client_with(server_sdk_key:, metadata:, connection_options:, sdk_identity:, logger:)
           endpoint = PollingEndpoint.new(
@@ -23,25 +22,34 @@ module ConfigDirector
             seconds_between_polls: polling_interval.seconds, seconds_a_poll_may_take: connection_options.timeout
           )
 
-          new(PollingTransport.new(endpoint: endpoint, timing: timing, logger: logger))
+          new(endpoint: endpoint, timing: timing, logger: logger)
         end
 
-        def initialize(transport)
-          @transport = transport
+        def initialize(endpoint:, timing:, logger:)
+          @rejections_in_a_row = Connection::RejectionsInARow.new
+          @transport = PollingTransport.new(
+            endpoint: endpoint, timing: timing, logger: logger, rejections_in_a_row: @rejections_in_a_row
+          )
+          @opened_before = false
         end
 
-        def open(report_unrecoverable_error:, &deliver_payload)
-          what_follows_the_first_poll = @transport.open(
-            report_unrecoverable_error: report_unrecoverable_error
-          ) { |payload_text| deliver_payload.call(Connection::ServerSdkPayloadParser.payload_in(payload_text)) }
+        def open(report_rejection:, &deliver_payload)
+          case Connection::OpeningAtAnInit.of(opened_before: @opened_before, rejections_in_a_row: @rejections_in_a_row)
+          when :left_open then return :opened_before
+          when :first_opening then @opened_before = true
+          when :opening_again_in_a_run_of_rejections then @transport.continue_the_session_without_its_polling_thread
+          end
+          what_follows_the_poll = @transport.open(report_rejection: report_rejection) do |payload_text|
+            deliver_payload.call(Connection::ServerSdkPayloadParser.payload_in(payload_text))
+          end
 
-          OPENING_BY_WHAT_FOLLOWS_THE_FIRST_POLL.fetch(what_follows_the_first_poll)
+          OPENING_BY_WHAT_FOLLOWS_THE_POLL.fetch(what_follows_the_poll)
         end
 
-        def restart_in_a_forked_process(report_unrecoverable_error:, &deliver_payload)
-          @transport.restart_in_a_forked_process(
-            report_unrecoverable_error: report_unrecoverable_error
-          ) { |payload_text| deliver_payload.call(Connection::ServerSdkPayloadParser.payload_in(payload_text)) }
+        def restart_in_a_forked_process(report_rejection:, &deliver_payload)
+          @transport.restart_in_a_forked_process(report_rejection: report_rejection) do |payload_text|
+            deliver_payload.call(Connection::ServerSdkPayloadParser.payload_in(payload_text))
+          end
         end
 
         def close

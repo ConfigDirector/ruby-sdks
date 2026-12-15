@@ -128,7 +128,23 @@ RSpec.describe "The startup of a ConfigDirector OpenFeature provider" do
     end
   end
 
-  describe "when ConfigDirector refuses the server SDK key" do
+  describe "when ConfigDirector rejects the server SDK key" do
+    let(:pauses_requested) { Queue.new }
+    let(:pauses_ended) { Queue.new }
+    let(:pause_the_test_ends) do
+      lambda do |seconds|
+        pauses_requested << seconds
+        pauses_ended.pop
+      end
+    end
+
+    def make_streams_wait_for_the_test_before_reconnecting
+      allow(ConfigDirector::Internal::Streaming::StreamTiming).to receive(:of_the_protocol)
+        .and_wrap_original do |of_the_protocol|
+          of_the_protocol.call.with(pause_before_reconnecting: pause_the_test_ends, random_fraction: -> { 0.5 })
+        end
+    end
+
     it "fails set_provider_and_wait with PROVIDER_NOT_READY and reports Error" do
       registering = start_registering(provider_connecting_to_the_sdk_server)
       sdk_server.next_stream_request.answer(status: 401)
@@ -137,6 +153,30 @@ RSpec.describe "The startup of a ConfigDirector OpenFeature provider" do
       expect(registration_error).to be_a(OpenFeature::SDK::ProviderInitializationError)
       expect(registration_error.error_code).to eq("PROVIDER_NOT_READY")
       expect(status).to eq("ERROR")
+    end
+
+    it "reports Error, then Ready and never Fatal once ConfigDirector accepts the key on a later attempt" do
+      make_streams_wait_for_the_test_before_reconnecting
+      error_events = events_sent(OpenFeature::SDK::ProviderEvent::PROVIDER_ERROR)
+      ready_events = events_sent(OpenFeature::SDK::ProviderEvent::PROVIDER_READY)
+      registering = start_registering(provider_connecting_to_the_sdk_server)
+      sdk_server.next_stream_request.answer(status: 401)
+      registration_error = registering.value
+      status_after_the_rejection = status
+      pauses_requested.pop(timeout: 5)
+
+      pauses_ended << :ended
+      stream_request = sdk_server.next_stream_request
+      stream_request.open_event_stream
+      stream_request.send_event(full_payload_text(configs: [wire_config("greeting", "hello")]))
+      wait_until_the_client_is_ready
+
+      expect(registration_error.error_code).to eq("PROVIDER_NOT_READY")
+      expect(status_after_the_rejection).to eq("ERROR")
+      expect(Array.new(error_events.size) { error_events.pop.fetch(:error_code) }).to eq(["PROVIDER_NOT_READY"])
+      expect(status).to eq("READY")
+      expect(ready_events.size).to eq(1)
+      expect(greeting_read_through_open_feature).to eq("hello")
     end
   end
 

@@ -12,6 +12,14 @@ RSpec.describe ConfigDirector::Internal::Telemetry::ReportedTelemetry do
   let(:sdk_server) { ScriptedSdkServer.new }
   let(:logger) { RecordingLogger.new }
   let(:telemetries_created) { [] }
+  let(:pauses_requested) { Queue.new }
+  let(:pauses_ended) { Queue.new }
+  let(:pause_the_test_ends) do
+    lambda do |seconds|
+      pauses_requested << seconds
+      pauses_ended.pop
+    end
+  end
 
   before { sdk_server.hold_telemetry_reports }
 
@@ -21,13 +29,20 @@ RSpec.describe ConfigDirector::Internal::Telemetry::ReportedTelemetry do
   end
 
   def telemetry_reporting(seconds_before_the_first_report: 0.05, seconds_between_reports: 0.05,
-                          seconds_a_report_may_take: 5)
+                          seconds_a_report_may_take: 5, pause_before_the_next_turn: ->(seconds) { sleep(seconds) })
     telemetry_reporting_to(
       sdk_server.url,
       ConfigDirector::Internal::Telemetry::ReportTiming.new(
         seconds_before_the_first_report: seconds_before_the_first_report,
-        seconds_between_reports: seconds_between_reports, seconds_a_report_may_take: seconds_a_report_may_take
+        seconds_between_reports: seconds_between_reports, seconds_a_report_may_take: seconds_a_report_may_take,
+        random_fraction: -> { 0.5 }, pause_before_the_next_turn: pause_before_the_next_turn
       )
+    )
+  end
+
+  def telemetry_whose_pauses_the_test_ends
+    telemetry_reporting(
+      seconds_before_the_first_report: 5, seconds_between_reports: 30, pause_before_the_next_turn: pause_the_test_ends
     )
   end
 
@@ -56,6 +71,28 @@ RSpec.describe ConfigDirector::Internal::Telemetry::ReportedTelemetry do
 
   def no_report_arrives_within?(seconds)
     !sdk_server.receives_a_request_to?(ScriptedSdkServer::TELEMETRY_PATH, within: seconds)
+  end
+
+  def end_the_next_pause
+    pause = pauses_requested.pop(timeout: 5)
+    pauses_ended << :ended
+    pause
+  end
+
+  def record_and_end_the_wait_before_the_next_report(telemetry, config_key)
+    pauses_requested.pop(timeout: 5)
+    telemetry.record_evaluation(read_of(config_key))
+    pauses_ended << :ended
+  end
+
+  def telemetry_paused_by_a_report_answered(status)
+    telemetry = telemetry_whose_pauses_the_test_ends
+    telemetry.record_evaluation(read_of("read-in-the-rejected-report"))
+    telemetry.start_reporting
+    end_the_next_pause
+    sdk_server.next_telemetry_request.answer(status: status)
+    Waiting.wait_up_to(2) { logger.messages_at(:warn).any? }
+    telemetry
   end
 
   describe "on its schedule" do
@@ -95,74 +132,120 @@ RSpec.describe ConfigDirector::Internal::Telemetry::ReportedTelemetry do
   end
 
   describe "when the SDK server answers 401" do
-    it "sends no further report and logs one warning" do
-      telemetry = telemetry_reporting
-      telemetry.record_evaluation(read_of("read-before-the-refusal"))
-      telemetry.start_reporting
-      sdk_server.next_telemetry_request.answer(status: 401)
+    it "logs one warning that names the pause" do
+      telemetry_paused_by_a_report_answered(401)
 
-      telemetry.record_evaluation(read_of("read-after-the-refusal"))
-
-      expect(no_report_arrives_within?(0.4)).to be(true)
       expect(logger.messages_at(:warn)).to eq(
         [
-          "[EventReporter] Received a fatal status response (401) from the telemetry endpoint. " \
-          "No more telemetry data will be sent."
+          "[TelemetryEventCollector] A telemetry report was rejected with status 401. " \
+          "Telemetry is paused for 45 seconds."
         ]
       )
     end
 
-    it "sends no last report when it is closed" do
-      telemetry = telemetry_reporting
-      telemetry.record_evaluation(read_of("read-before-the-refusal"))
+    it "pauses for the rejection wait, then reports only what was collected after it, one interval after the " \
+       "pause" do
+      telemetry = telemetry_whose_pauses_the_test_ends
+      telemetry.record_evaluation(read_of("read-in-the-rejected-report"))
       telemetry.start_reporting
-      sdk_server.next_telemetry_request.answer(status: 401)
-      Waiting.wait_up_to(2) { logger.messages_at(:warn).any? }
-      telemetry.record_evaluation(read_of("read-after-the-refusal"))
+      end_the_next_pause
+      rejected_request = sdk_server.next_telemetry_request
+      telemetry.record_evaluation(read_of("read-while-the-rejected-report-was-sent"))
+      rejected_request.answer(status: 401)
+
+      pause_after_the_rejection = pauses_requested.pop(timeout: 5)
+
+      expect(pause_after_the_rejection).to eq(45)
+
+      telemetry.record_evaluation(read_of("read-during-the-pause"))
+      pauses_ended << :ended
+      wait_after_the_pause = pauses_requested.pop(timeout: 5)
+      telemetry.record_evaluation(read_of("read-after-the-pause"))
+      pauses_ended << :ended
+
+      expect(wait_after_the_pause).to eq(30)
+      expect(config_keys_reported_in(sdk_server.next_telemetry_request)).to eq(["read-after-the-pause"])
+    end
+
+    it "sends no last report when it is closed during the pause" do
+      telemetry = telemetry_paused_by_a_report_answered(401)
+      telemetry.record_evaluation(read_of("read-during-the-pause"))
 
       telemetry.close
 
       expect(no_report_arrives_within?(0)).to be(true)
     end
 
-    it "ends its thread" do
-      telemetry = telemetry_reporting
-      telemetry.record_evaluation(read_of("read-before-the-refusal"))
-      telemetry.start_reporting
+    it "pauses for the next step of the rejection schedule when the first report after the pause is rejected" do
+      telemetry = telemetry_paused_by_a_report_answered(401)
+      end_the_next_pause
+      record_and_end_the_wait_before_the_next_report(telemetry, "read-after-the-pause")
+
       sdk_server.next_telemetry_request.answer(status: 401)
+      pause_after_the_second_rejection = pauses_requested.pop(timeout: 5)
 
-      Waiting.wait_up_to(2) { Thread.list.none? { |thread| thread.name == "configdirector-telemetry" } }
+      expect(pause_after_the_second_rejection).to eq(90)
+      expect(logger.messages_at(:warn).last).to eq(
+        "[TelemetryEventCollector] A telemetry report was rejected with status 401. " \
+        "Telemetry is paused for 2 minutes."
+      )
+    end
 
-      expect(Thread.list.map(&:name)).not_to include("configdirector-telemetry")
+    it "starts the rejection schedule over once a report is accepted" do
+      telemetry = telemetry_paused_by_a_report_answered(401)
+      end_the_next_pause
+      record_and_end_the_wait_before_the_next_report(telemetry, "read-in-the-accepted-report")
+      sdk_server.next_telemetry_request.answer(status: 204)
+      record_and_end_the_wait_before_the_next_report(telemetry, "read-in-the-next-rejected-report")
+
+      sdk_server.next_telemetry_request.answer(status: 401)
+      pause_after_the_next_rejection = pauses_requested.pop(timeout: 5)
+
+      expect(pause_after_the_next_rejection).to eq(45)
+      expect(logger.messages_at(:warn).last).to eq(
+        "[TelemetryEventCollector] A telemetry report was rejected with status 401. " \
+        "Telemetry is paused for 45 seconds."
+      )
+    end
+
+    it "logs the rejection without a pause when the last report sent at close is rejected" do
+      telemetry = telemetry_reporting
+      telemetry.record_evaluation(read_of("read-in-the-last-report"))
+
+      closing = Thread.new { telemetry.close }
+      sdk_server.next_telemetry_request.answer(status: 401)
+      closing.join(5)
+
+      expect(logger.messages_at(:warn)).to eq(
+        ["[TelemetryEventCollector] A telemetry report was rejected with status 401."]
+      )
     end
   end
 
-  describe "when it is started again after a refusal" do
-    it "sends no report" do
-      telemetry = telemetry_reporting
-      telemetry.record_evaluation(read_of("read-before-the-refusal"))
-      telemetry.start_reporting
-      sdk_server.next_telemetry_request.answer(status: 401)
-      Waiting.wait_up_to(2) { logger.messages_at(:warn).any? }
+  describe "when it is started again during a pause" do
+    it "collects nothing until the pause has passed" do
+      telemetry = telemetry_paused_by_a_report_answered(401)
 
       telemetry.start_reporting
-      telemetry.record_evaluation(read_of("read-after-the-refusal"))
+      telemetry.record_evaluation(read_of("read-during-the-pause"))
+      end_the_next_pause
+      record_and_end_the_wait_before_the_next_report(telemetry, "read-after-the-pause")
 
-      expect(no_report_arrives_within?(0.4)).to be(true)
+      expect(config_keys_reported_in(sdk_server.next_telemetry_request)).to eq(["read-after-the-pause"])
     end
   end
 
-  describe "in a forked process, after a refusal" do
-    it "starts no thread" do
-      telemetry = telemetry_reporting
-      telemetry.record_evaluation(read_of("read-before-the-refusal"))
-      telemetry.start_reporting
-      sdk_server.next_telemetry_request.answer(status: 401)
-      Waiting.wait_up_to(2) { Thread.list.none? { |thread| thread.name == "configdirector-telemetry" } }
+  describe "in a forked process, during a pause" do
+    it "collects and reports from the start" do
+      telemetry = telemetry_paused_by_a_report_answered(401)
 
       telemetry.restart_in_a_forked_process
+      telemetry.record_evaluation(read_of("read-after-the-restart"))
+      end_the_next_pause
+      report_after_the_restart = sdk_server.request_to(ScriptedSdkServer::TELEMETRY_PATH, within: 5)
 
-      expect(Thread.list.map(&:name)).not_to include("configdirector-telemetry")
+      expect(report_after_the_restart).not_to be_nil
+      expect(config_keys_reported_in(report_after_the_restart)).to eq(["read-after-the-restart"])
     end
   end
 
@@ -181,15 +264,18 @@ RSpec.describe ConfigDirector::Internal::Telemetry::ReportedTelemetry do
   end
 
   describe "when the SDK server answers 404" do
-    it "sends no further report" do
-      telemetry = telemetry_reporting
-      telemetry.record_evaluation(read_of("read-before-the-refusal"))
-      telemetry.start_reporting
-      sdk_server.next_telemetry_request.answer(status: 404)
+    it "pauses as after a 401" do
+      telemetry_paused_by_a_report_answered(404)
 
-      telemetry.record_evaluation(read_of("read-after-the-refusal"))
+      pause_after_the_rejection = pauses_requested.pop(timeout: 5)
 
-      expect(no_report_arrives_within?(0.4)).to be(true)
+      expect(pause_after_the_rejection).to eq(45)
+      expect(logger.messages_at(:warn)).to eq(
+        [
+          "[TelemetryEventCollector] A telemetry report was rejected with status 404. " \
+          "Telemetry is paused for 45 seconds."
+        ]
+      )
     end
   end
 
@@ -453,16 +539,26 @@ RSpec.describe ConfigDirector::Internal::Telemetry::ReportedTelemetry do
       expect(telemetry.count_invalid_context("Kind 21")).to eq(:beyond_sample_limit)
     end
 
-    it "stays known after a refusal that stopped the reports" do
-      telemetry = telemetry_reporting
-      telemetry.record_evaluation(read_of("read-before-the-refusal"))
-      telemetry.start_reporting
-      sdk_server.next_telemetry_request.answer(status: 401)
-      Waiting.wait_up_to(2) { logger.messages_at(:warn).any? }
+    it "is new during a pause, known the second time, and new again after the pause" do
+      telemetry = telemetry_whose_pauses_the_test_ends
       telemetry.count_invalid_context("Device")
+      telemetry.record_evaluation(read_of("read-in-the-rejected-report"))
+      telemetry.start_reporting
+      end_the_next_pause
+      rejected_request = sdk_server.next_telemetry_request
+      telemetry.count_invalid_context("Device")
+      rejected_request.answer(status: 401)
+      Waiting.wait_up_to(2) { logger.messages_at(:warn).any? }
 
-      expect(telemetry.count_invalid_context("Device")).to eq(:known_kind_sample)
-      expect(no_report_arrives_within?(0.3)).to be(true)
+      first_count_during_the_pause = telemetry.count_invalid_context("Device")
+      second_count_during_the_pause = telemetry.count_invalid_context("Device")
+      end_the_next_pause
+      pauses_requested.pop(timeout: 5)
+      first_count_after_the_pause = telemetry.count_invalid_context("Device")
+
+      expect(first_count_during_the_pause).to eq(:new_kind_sample)
+      expect(second_count_during_the_pause).to eq(:known_kind_sample)
+      expect(first_count_after_the_pause).to eq(:new_kind_sample)
     end
   end
 
@@ -513,7 +609,7 @@ RSpec.describe ConfigDirector::Internal::Telemetry::ReportedTelemetry do
       expect(warnings_after_the_report).to eq([name_warning])
     end
 
-    it "is not returned after a refusal that stopped the reports" do
+    it "is not returned during a pause" do
       telemetry = telemetry_reporting
       telemetry.record_tracked_event(tracked_event_named("checkout-completed"))
       telemetry.start_reporting
