@@ -6,10 +6,10 @@ GEM
     bundler-audit (0.9.3)
       bundler (>= 1.2.0)
       thor (~> 1.0)
-    configdirector-openfeature-server-provider (0.1.0)
-      configdirector-server-sdk (>= 0.1.0, < 1)
+    configdirector-openfeature-server-provider (0.2.0)
+      configdirector-server-sdk (>= 0.2.0, < 1)
       openfeature-sdk (>= 0.8.1, < 0.9)
-    configdirector-server-sdk (0.1.0)
+    configdirector-server-sdk (0.2.0)
       logger (~> 1.6)
       net-http (>= 0.10.0)
     diff-lcs (1.6.2)
@@ -112,8 +112,8 @@ PLATFORMS
 
 DEPENDENCIES
   bundler-audit (~> 0.9)
-  configdirector-openfeature-server-provider (~> 0.1)
-  configdirector-server-sdk (~> 0.1)
+  configdirector-openfeature-server-provider (~> 0.2)
+  configdirector-server-sdk (~> 0.2)
   dotenv (~> 3.2)
   puma (>= 7.0)
   rack-test (~> 2.2)
@@ -125,8 +125,8 @@ CHECKSUMS
   ast (2.4.3) sha256=954615157c1d6a382bc27d690d973195e79db7f55e9765ac7c481c60bdb4d383
   base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
   bundler-audit (0.9.3) sha256=81c8766c71e47d0d28a0f98c7eed028539f21a6ea3cd8f685eb6f42333c9b4e9
-  configdirector-openfeature-server-provider (0.1.0) sha256=19095f859ebf9a45bc3bdc980c985c02dbbb0b0c8e0c2cad98bc7eebbe2917a5
-  configdirector-server-sdk (0.1.0) sha256=7d5d054c6d4f6a50e8478c999ce08e889f6bfd476c6b2d0dbb8e10c0b931725a
+  configdirector-openfeature-server-provider (0.2.0) sha256=849c902affa6d89db8f715ed1d9f77ef32f55fa26208234c0ceae043bab36090
+  configdirector-server-sdk (0.2.0) sha256=e84a16c9543e79f82891c5df36c74fc002a1eeb7e922f23405aa4e7c4687f46b
   diff-lcs (1.6.2) sha256=9ae0d2cba7d4df3075fe8cd8602a8604993efc0dfa934cff568969efb1909962
   dotenv (3.2.0) sha256=e375b83121ea7ca4ce20f214740076129ab8514cd81378161f11c03853fe619d
   json (3.1.0) sha256=3ce7ccf8fde58960177a3a756c31f292a4c1e1dedee884547096a5b0604e3bd8
