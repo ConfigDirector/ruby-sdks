@@ -15,10 +15,11 @@ module ConfigDirector
   #   @return [String] why the evaluation returned this value. +"found-match"+ returns a value from
   #     ConfigDirector. +"rollout-skipped-no-identifier"+ returns the default targeting rule value: a
   #     percentage rollout was skipped because the context has no +id+ to place it in a share, and no rule
-  #     after the rollout applied. Every other reason returns the in-code default value: the config has no
-  #     value (+"value-missing"+), no config has the key (+"config-state-missing"+), no values have arrived
-  #     yet or the client is closed (+"client-not-ready"+), or the value cannot be read as the class of the
-  #     in-code default value (+"type-mismatch"+, +"invalid-number"+, +"invalid-json"+,
+  #     after the rollout applied. +"prerequisite-not-met"+ returns the config's not-met value: the context
+  #     does not meet the config's prerequisites. Every other reason returns the in-code default value: the
+  #     config has no value (+"value-missing"+), no config has the key (+"config-state-missing"+), no values
+  #     have arrived yet or the client is closed (+"client-not-ready"+), or the value cannot be read as the
+  #     class of the in-code default value (+"type-mismatch"+, +"invalid-number"+, +"invalid-json"+,
   #     +"invalid-boolean"+).
   # @!attribute [r] value_id
   #   @return [String, nil] the ID ConfigDirector assigned to the value returned, when it sent one. It is

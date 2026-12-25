@@ -27,7 +27,8 @@ module ConfigDirector
     # attribute the context is a user. When the kind is invalid, including a kind that is not text, the whole
     # context is ignored: the read still resolves, to the value for no context, and the SDK logs an error. A
     # context with neither a targeting key nor an +id+ attribute skips percentage rollouts: the flag resolves to
-    # the default targeting rule value, with the reason +DEFAULT+.
+    # the default targeting rule value, with the reason +DEFAULT+. A context that does not meet a config's
+    # prerequisites resolves to the config's not-met value, also with the reason +DEFAULT+.
     #
     # The details of a read carry the name of the variation served as their +variant+, or the ID of the value
     # served when it has no named variation.

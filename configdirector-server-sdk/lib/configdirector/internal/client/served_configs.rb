@@ -3,31 +3,40 @@
 module ConfigDirector
   module Internal
     module Client
-      ServedConfigs = Data.define(:configs, :segments, :metadata)
+      ServedConfigs = Data.define(:configs, :targeting_rules_by_config_id, :segments, :metadata)
 
       class ServedConfigs
         REASON_BY_SERVED_BY = {
           matching_rule: "found-match",
           default_targeting_rule: "found-match",
-          default_targeting_rule_after_skipped_rollout: "rollout-skipped-no-identifier"
+          default_targeting_rule_after_skipped_rollout: "rollout-skipped-no-identifier",
+          unmet_prerequisite: "prerequisite-not-met"
         }.freeze
 
         private_constant :REASON_BY_SERVED_BY
 
         def self.without_definitions(metadata)
-          new(configs: {}, segments: {}, metadata: metadata)
+          new(configs: {}, targeting_rules_by_config_id: {}, segments: {}, metadata: metadata)
         end
 
         def after(payload)
+          configs_held = payload.configs_held_after(configs)
+
           ServedConfigs.new(
-            configs: payload.configs_held_after(configs), segments: payload.segments_held_after(segments),
-            metadata: metadata
+            configs: configs_held,
+            targeting_rules_by_config_id: configs_held.each_value.to_h do |definition|
+              [definition.id, definition.targeting_rules]
+            end,
+            segments: payload.segments_held_after(segments), metadata: metadata
           )
         end
 
         def update_since(replaced_configs, payload)
+          updated_keys = payload.configs.keys | keys_of_configs_using_any_segment_of(payload.segment_ids)
+          updated_and_removed_config_ids = ids_of_updated_and_removed_configs(replaced_configs, updated_keys)
+
           ConfigsUpdatedEvent.new(
-            keys: payload.configs.keys | keys_of_configs_using_any_segment_of(payload.segment_ids),
+            keys: updated_keys + keys_of_configs_depending_on(updated_and_removed_config_ids, updated_keys),
             removed_keys: replaced_configs.configs.keys - configs.keys
           )
         end
@@ -51,6 +60,25 @@ module ConfigDirector
           configs.select { |_config_key, definition| definition.uses_any_segment_of?(segment_ids) }.keys
         end
 
+        def ids_of_updated_and_removed_configs(replaced_configs, updated_keys)
+          unchanged_keys = configs.keys - updated_keys
+
+          [configs, replaced_configs.configs].flat_map do |configs_by_key|
+            configs_by_key.except(*unchanged_keys).each_value.map(&:id)
+          end
+        end
+
+        def keys_of_configs_depending_on(config_ids, keys_already_listed)
+          dependent_configs = configs.except(*keys_already_listed).select do |_config_key, definition|
+            definition.depends_on_any_of?(config_ids)
+          end
+          return [] if dependent_configs.empty?
+
+          dependent_configs.keys + keys_of_configs_depending_on(
+            dependent_configs.each_value.map(&:id), keys_already_listed + dependent_configs.keys
+          )
+        end
+
         def evaluated_read_of(definition, config_read)
           served = value_served_to(config_read.context, definition)
           state = definition.state_serving(served)
@@ -67,7 +95,8 @@ module ConfigDirector
 
         def value_served_to(context, definition)
           Evaluation::ConfigEvaluator.evaluate(
-            definition.id, definition.targeting_rules, evaluation_context_of(context), segments
+            definition.id, definition.targeting_rules, evaluation_context_of(context), segments,
+            targeting_rules_by_config_id
           )
         end
 

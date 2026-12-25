@@ -48,15 +48,8 @@ module ConfigDirector
             trait: WireFields.text_or_nil_in(wire_condition, "trait"),
             operator: WireFields.text_required_in(wire_condition, "operator", "a condition"),
             target_type: WireFields.text_required_in(wire_condition, "targetType", "a condition"),
-            target_values: WireFields.list_in(wire_condition, "targetValues", "a condition").map do |wire_target_value|
-              target_value_text_of(wire_target_value)
-            end
+            target_values: WireFields.target_values_in(wire_condition, "a condition")
           )
-        end
-
-        def self.target_value_text_of(wire_target_value)
-          Evaluation::ScalarText.of(wire_target_value) ||
-            raise(UnreadableDefinition, "a condition has a target value that is not text")
         end
 
         def self.segment_condition_defined_by(wire_condition)
@@ -66,8 +59,7 @@ module ConfigDirector
           )
         end
 
-        private_class_method :kind_named_in, :attribute_condition_defined_by, :target_value_text_of,
-                             :segment_condition_defined_by
+        private_class_method :kind_named_in, :attribute_condition_defined_by, :segment_condition_defined_by
       end
     end
   end

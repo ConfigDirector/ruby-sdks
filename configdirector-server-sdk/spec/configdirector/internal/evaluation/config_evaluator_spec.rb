@@ -24,15 +24,12 @@ RSpec.describe ConfigDirector::Internal::Evaluation::ConfigEvaluator do
     ConfigDirector::Internal::Evaluation::Share.new(value_id: nil, variation_id: nil, **fields)
   end
   evaluate = lambda do |rules, context, segments: {}, default_variation_id: nil|
-    described_class.evaluate(
-      contract_config_id,
-      targeting_rules.new(
-        default_value: "NONE", default_value_id: "default-value", default_variation_id: default_variation_id,
-        rules: rules
-      ),
-      context,
-      segments
+    rules_of_the_config = targeting_rules.new(
+      default_value: "NONE", default_value_id: "default-value", default_variation_id: default_variation_id,
+      rules: rules, prerequisites: [], not_met_value: "", not_met_value_id: nil, not_met_variation_id: nil
     )
+
+    described_class.evaluate(contract_config_id, rules_of_the_config, context, segments, {})
   end
   value_rule = lambda do |id, order, value, *conditions|
     rule_with.call(

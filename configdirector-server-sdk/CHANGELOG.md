@@ -7,6 +7,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Configs can now have prerequisites. A config with prerequisites runs its targeting rules only for a context that
+  meets every one of them: each prerequisite names another config and the values it has to serve that context, or
+  must not serve it. The SDK checks them on the host, before any targeting rule. A context that fails a prerequisite
+  is served the config's not-met value: `get_value`, `evaluate`, watches and `get_all_configs` return it with its
+  value ID and variation, and `evaluate` and the `config_evaluated` event report it with the new reason
+  `prerequisite-not-met` and `default_value?` `false`. A not-met value that cannot be read as the class of the
+  in-code default value returns the in-code default value with the reason any other such value gets, for example
+  `type-mismatch`. A prerequisite is also not met when its config is not among the configs the SDK was sent, or when
+  checking it would evaluate a sixth config of a chain of prerequisites.
+
+  Checking a prerequisite is not an evaluation of the config it names: no `config_evaluated` event is emitted for
+  that config, and ConfigDirector counts no evaluation of it. The evaluation ConfigDirector receives for the config
+  that was read carries the not-met value and the reason, and no percentage rollout or share.
+
+  ConfigDirector sends a config's prerequisites only to SDK versions that evaluate them. An earlier version is sent
+  the config with no targeting rules and the not-met value as its default targeting rule value, so it serves every
+  context the not-met value: upgrading is what makes the config's targeting rules apply to the contexts that meet
+  its prerequisites.
+
+### Changed
+
+- A change to a config now reaches the watches on the configs that depend on it. When the client receives a config
+  or no longer serves one, the watches on every config that has it as a prerequisite, directly or through a chain,
+  are called with the newly evaluated value, and the `keys` of the `configs_updated` event list those configs
+  after the ones the client received. The same holds when the client receives a segment that the targeting rules of a
+  prerequisite config use.
+
 ## [0.2.0] - 2026-12-15
 
 ### Changed

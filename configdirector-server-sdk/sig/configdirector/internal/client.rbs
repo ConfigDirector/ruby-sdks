@@ -476,11 +476,13 @@ module ConfigDirector
         REASON_BY_SERVED_BY: Hash[Symbol, String]
 
         attr_reader configs: Hash[String, Connection::ConfigDefinition]
+        attr_reader targeting_rules_by_config_id: Hash[String, Evaluation::TargetingRules]
         attr_reader segments: Evaluation::segments
         attr_reader metadata: Metadata
 
         def self.new: (
           configs: Hash[String, Connection::ConfigDefinition],
+          targeting_rules_by_config_id: Hash[String, Evaluation::TargetingRules],
           segments: Evaluation::segments,
           metadata: Metadata
         ) -> instance
@@ -498,6 +500,16 @@ module ConfigDirector
         private
 
         def keys_of_configs_using_any_segment_of: (Array[String] segment_ids) -> Array[String]
+
+        def ids_of_updated_and_removed_configs: (
+          ServedConfigs replaced_configs,
+          Array[String] updated_keys
+        ) -> Array[String]
+
+        def keys_of_configs_depending_on: (
+          Array[String] config_ids,
+          Array[String] keys_already_listed
+        ) -> Array[String]
 
         def evaluated_read_of: (Connection::ConfigDefinition definition, ConfigRead config_read) -> EvaluatedRead
 

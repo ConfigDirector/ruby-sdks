@@ -5,7 +5,10 @@ module ConfigDirector
 
       type segments = Hash[String, Segment]
 
-      type served_by = :matching_rule | :default_targeting_rule | :default_targeting_rule_after_skipped_rollout
+      type served_by = :matching_rule
+                     | :default_targeting_rule
+                     | :default_targeting_rule_after_skipped_rollout
+                     | :unmet_prerequisite
 
       type fall_through = :not_matched | :rollout_skipped_no_identifier
 
@@ -165,24 +168,64 @@ module ConfigDirector
         def serve_share: (Share share, String share_value) -> ServedValue
       end
 
+      class Prerequisite < Data
+        attr_reader config_id: String
+        attr_reader operator: String
+        attr_reader target_values: Array[String]
+
+        def self.new: (config_id: String, operator: String, target_values: Array[String]) -> instance
+
+        def met_by_served_value?: (String served_value) -> bool
+      end
+
       class TargetingRules < Data
         attr_reader default_value: String
         attr_reader default_value_id: String?
         attr_reader default_variation_id: String?
         attr_reader rules: Array[Rule]
+        attr_reader prerequisites: Array[Prerequisite]
+        attr_reader not_met_value: String
+        attr_reader not_met_value_id: String?
+        attr_reader not_met_variation_id: String?
 
         def self.new: (
           default_value: String,
           default_value_id: String?,
           default_variation_id: String?,
-          rules: Array[Rule]
+          rules: Array[Rule],
+          prerequisites: Array[Prerequisite],
+          not_met_value: String,
+          not_met_value_id: String?,
+          not_met_variation_id: String?
         ) -> instance
 
         def default_targeting_rule_value: (a_rollout_was_skipped: bool) -> ServedValue
+
+        def served_not_met_value: () -> ServedValue
       end
 
       module ConfigEvaluator
+        LONGEST_PREREQUISITE_CHAIN: Integer
+        FIRST_CHAIN_POSITION: Integer
+
         def self.evaluate: (
+          String config_id,
+          TargetingRules targeting_rules,
+          EvaluationContext context,
+          segments segments,
+          Hash[String, TargetingRules] targeting_rules_by_config_id,
+          ?chain_position: Integer
+        ) -> ServedValue
+
+        private def self.prerequisite_met?: (
+          Prerequisite prerequisite,
+          Integer dependent_config_chain_position,
+          EvaluationContext context,
+          segments segments,
+          Hash[String, TargetingRules] targeting_rules_by_config_id
+        ) -> bool
+
+        private def self.value_served_by_the_rules: (
           String config_id,
           TargetingRules targeting_rules,
           EvaluationContext context,

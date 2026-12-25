@@ -8,7 +8,9 @@ module ConfigDirector
   #
   # @!attribute [r] keys
   #   @return [Array<String>] the keys of the configs the client received, in the order ConfigDirector sent
-  #     them, followed by the configs whose targeting rules use a segment the client received
+  #     them, followed by the configs whose targeting rules use a segment the client received, and then by
+  #     every config that depends on one of those, or on a removed config, through its prerequisites,
+  #     directly or through a chain. Each key is listed once.
   # @!attribute [r] removed_keys
   #   @return [Array<String>] the keys of the configs the client no longer serves, because the values it
   #     received left them out or because it could not read their new definition, in the order the client

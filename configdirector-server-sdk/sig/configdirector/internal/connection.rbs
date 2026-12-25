@@ -81,6 +81,8 @@ module ConfigDirector
 
         def uses_any_segment_of?: (Array[String] segment_ids) -> bool
 
+        def depends_on_any_of?: (Array[String] config_ids) -> bool
+
         def state_serving: (Evaluation::ServedValue served) -> ConfigState
       end
 
@@ -97,6 +99,8 @@ module ConfigDirector
           String owner,
           String listed
         ) -> Array[Hash[untyped, untyped]]
+
+        def self.target_values_in: (Hash[untyped, untyped] wire_object, String owner) -> Array[String]
 
         def self.text_required_in: (Hash[untyped, untyped] wire_object, String field, String owner) -> String
 
@@ -119,13 +123,15 @@ module ConfigDirector
 
         private def self.attribute_condition_defined_by: (Hash[untyped, untyped] wire_condition) -> Evaluation::AttributeCondition
 
-        private def self.target_value_text_of: (untyped wire_target_value) -> String
-
         private def self.segment_condition_defined_by: (Hash[untyped, untyped] wire_condition) -> Evaluation::SegmentCondition
       end
 
       module TargetingRulesParser
         def self.targeting_rules_defined_by: (Hash[untyped, untyped] wire_target) -> Evaluation::TargetingRules
+
+        private def self.rules_listed_in: (Hash[untyped, untyped] wire_target) -> Array[Evaluation::Rule]
+
+        private def self.prerequisites_listed_in: (Hash[untyped, untyped] wire_target) -> Array[Evaluation::Prerequisite]
 
         private def self.rule_defined_by: (Hash[untyped, untyped] wire_rule) -> Evaluation::Rule
 

@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require_relative "../../support/provider_over_the_scripted_sdk_server"
+require_relative "../../../../configdirector-server-sdk/spec/support/wire_prerequisites"
 
 RSpec.describe "Reads through a ConfigDirector OpenFeature provider" do
+  include WirePrerequisites
+
   include_context "with a provider over the scripted SDK server"
 
   it "resolves a boolean flag to its value with a targeting match and its value ID as the variant" do
@@ -69,6 +72,54 @@ RSpec.describe "Reads through a ConfigDirector OpenFeature provider" do
     expect(details.reason).to eq("TARGETING_MATCH")
     expect(details.variant).to eq("value-id-of-supported-locales")
     expect(details.error_code).to be_nil
+  end
+
+  describe "of a flag with a prerequisite" do
+    it "resolves to the not-met value with the default reason and its value ID when the prerequisite is not met" do
+      client = open_feature_client_serving(
+        with_prerequisites(
+          wire_config("express-pay", "true", type: "boolean"),
+          wire_prerequisite("new-checkout", "is one of", "true"), not_met_value: "false"
+        ),
+        wire_config("new-checkout", "false", type: "boolean")
+      )
+
+      details = client.fetch_boolean_details(flag_key: "express-pay", default_value: true)
+
+      expect(details.value).to be(false)
+      expect(details.reason).to eq("DEFAULT")
+      expect(details.variant).to eq("not-met-value-id-of-express-pay")
+      expect(details.error_code).to be_nil
+    end
+
+    it "has the name of the not-met variation as the variant" do
+      variations = [{ "id" => "holdout", "name" => "Holdout", "value" => "Buy" }]
+      client = open_feature_client_serving(
+        with_prerequisites(
+          wire_config("checkout-copy", "Pay now", variations: variations),
+          wire_prerequisite("new-checkout", "is one of", "on"), not_met_value: "Buy", not_met_variation_id: "holdout"
+        ),
+        wire_config("new-checkout", "off")
+      )
+
+      details = client.fetch_string_details(flag_key: "checkout-copy", default_value: "none")
+
+      expect(details.value).to eq("Buy")
+      expect(details.reason).to eq("DEFAULT")
+      expect(details.variant).to eq("Holdout")
+    end
+
+    it "resolves to the value of the targeting rules with a targeting match when the prerequisite is met" do
+      client = open_feature_client_serving(
+        wire_config_requiring("new-checkout", "express-pay"), wire_config("new-checkout", "on")
+      )
+
+      details = client.fetch_string_details(flag_key: "express-pay", default_value: "none")
+
+      expect(details.value).to eq("on")
+      expect(details.reason).to eq("TARGETING_MATCH")
+      expect(details.variant).to eq("value-id-of-express-pay")
+    end
   end
 
   describe "of a number" do

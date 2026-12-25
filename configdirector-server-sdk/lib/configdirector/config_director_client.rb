@@ -128,9 +128,11 @@ module ConfigDirector
     # or leave it out, even when its value is the same. The block is not called when the watch is
     # registered, so a watch registered before {#init} receives the first value during it. When the values
     # received leave the config out, the block receives the in-code default value. The block is also called
-    # each time the client receives a segment that one of the config's targeting rules uses. The block runs
-    # on the thread that received the values, as {#on} describes, after the +configs_updated+ handlers, and
-    # an error it raises is logged and ignored.
+    # each time the client receives a segment that one of the config's targeting rules uses, and each time
+    # it receives or removes a config that this one depends on through its prerequisites, directly or
+    # through a chain, or receives a segment that such a config uses. The block runs on the thread that
+    # received the values, as {#on} describes, after the +configs_updated+ handlers, and an error it raises
+    # is logged and ignored.
     #
     # @example
     #   subscription = client.watch("new-checkout", false, ConfigDirector::Context.new(id: "user-123")) do |enabled|

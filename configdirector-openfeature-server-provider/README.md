@@ -78,6 +78,7 @@ A context with neither a targeting key nor an `id` attribute skips percentage ro
 |---|---|---|
 | A value was served | `TARGETING_MATCH`, with the variation's name as the `variant` when it has one, otherwise the value's ID | |
 | A percentage rollout was skipped because the context has no targeting key or `id` | `DEFAULT`, with the `variant` of the default targeting rule value | |
+| The context does not meet the config's prerequisites | `DEFAULT`, with the `variant` of the not-met value | |
 | The config has no value | `DEFAULT` | |
 | No config has that key | `ERROR` | `FLAG_NOT_FOUND` |
 | The value cannot be read as the requested type | `ERROR` | `TYPE_MISMATCH` |
@@ -85,7 +86,7 @@ A context with neither a targeting key nor an `id` attribute skips percentage ro
 
 `fetch_number_value` reads any finite number, whatever the class of the in-code default value: a whole number comes back as an Integer and any other number as a Float. `fetch_integer_value` reads whole numbers only, and `fetch_float_value` returns a Float.
 
-The provider emits `PROVIDER_READY` once config has arrived, and `PROVIDER_CONFIGURATION_CHANGED` each time configs are updated, with the keys the update carried followed by the keys a full update removed.
+The provider emits `PROVIDER_READY` once config has arrived, and `PROVIDER_CONFIGURATION_CHANGED` each time configs are updated, with the keys of the updated configs, then the keys of the configs that depend on an updated or removed config through their prerequisites, then the keys of the removed configs.
 
 ## Tracking
 

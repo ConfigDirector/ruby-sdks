@@ -10,6 +10,7 @@ module ConfigDirector
         RESOLUTION_DETAILS_BY_REASON = {
           "found-match" => ->(evaluation) { served_value_resolution(evaluation, Reason::TARGETING_MATCH) },
           "rollout-skipped-no-identifier" => ->(evaluation) { served_value_resolution(evaluation, Reason::DEFAULT) },
+          "prerequisite-not-met" => ->(evaluation) { served_value_resolution(evaluation, Reason::DEFAULT) },
           "value-missing" => lambda { |evaluation|
             ::OpenFeature::SDK::Provider::ResolutionDetails.new(value: evaluation.value, reason: Reason::DEFAULT)
           },

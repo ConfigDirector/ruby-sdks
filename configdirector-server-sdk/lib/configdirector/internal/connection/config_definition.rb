@@ -10,7 +10,8 @@ module ConfigDirector
           Value::NativeValues.config_keys_of(values).zip(values.values).to_h do |config_key, value|
             encoded_value = Value::EncodedNativeValue.of(value, config_key)
             targeting_rules = Evaluation::TargetingRules.new(
-              default_value: encoded_value.served_text, default_value_id: nil, default_variation_id: nil, rules: []
+              default_value: encoded_value.served_text, default_value_id: nil, default_variation_id: nil, rules: [],
+              prerequisites: [], not_met_value: "", not_met_value_id: nil, not_met_variation_id: nil
             )
 
             [config_key, new(id: "#{id_prefix}#{config_key}", key: config_key, type: encoded_value.config_type,
@@ -20,6 +21,10 @@ module ConfigDirector
 
         def uses_any_segment_of?(segment_ids)
           targeting_rules.rules.any? { |rule| rule.uses_any_segment_of?(segment_ids) }
+        end
+
+        def depends_on_any_of?(config_ids)
+          targeting_rules.prerequisites.any? { |prerequisite| config_ids.include?(prerequisite.config_id) }
         end
 
         def state_serving(served)

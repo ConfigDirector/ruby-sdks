@@ -9,10 +9,31 @@ module ConfigDirector
             default_value: Evaluation::ScalarText.of(wire_target["defaultValue"]) || "",
             default_value_id: WireFields.text_or_nil_in(wire_target, "defaultValueId"),
             default_variation_id: WireFields.text_or_nil_in(wire_target, "defaultVariationId"),
-            rules: WireFields.objects_listed_in(wire_target, "rules", "the config", "a rule").map do |wire_rule|
-              rule_defined_by(wire_rule)
-            end
+            rules: rules_listed_in(wire_target), prerequisites: prerequisites_listed_in(wire_target),
+            not_met_value: Evaluation::ScalarText.of(wire_target["prerequisitesNotMetValue"]) || "",
+            not_met_value_id: WireFields.text_or_nil_in(wire_target, "prerequisitesNotMetValueId"),
+            not_met_variation_id: WireFields.text_or_nil_in(wire_target, "prerequisitesNotMetVariationId")
           )
+        end
+
+        def self.rules_listed_in(wire_target)
+          wire_rules = WireFields.objects_listed_in(wire_target, "rules", "the config", "a rule")
+
+          wire_rules.map { |wire_rule| rule_defined_by(wire_rule) }
+        end
+
+        def self.prerequisites_listed_in(wire_target)
+          wire_prerequisites = WireFields.objects_listed_in(
+            wire_target, "prerequisites", "the config", "a prerequisite"
+          )
+
+          wire_prerequisites.map do |wire_prerequisite|
+            Evaluation::Prerequisite.new(
+              config_id: WireFields.text_required_in(wire_prerequisite, "configId", "a prerequisite"),
+              operator: WireFields.text_required_in(wire_prerequisite, "operator", "a prerequisite"),
+              target_values: WireFields.target_values_in(wire_prerequisite, "a prerequisite")
+            )
+          end
         end
 
         def self.rule_defined_by(wire_rule)
@@ -62,8 +83,8 @@ module ConfigDirector
           percentage.clamp(-Float::MAX, Float::MAX).to_f
         end
 
-        private_class_method :rule_defined_by, :conditions_listed_in, :shares_listed_in, :share_defined_by,
-                             :finite_percentage_of
+        private_class_method :rules_listed_in, :prerequisites_listed_in, :rule_defined_by, :conditions_listed_in,
+                             :shares_listed_in, :share_defined_by, :finite_percentage_of
       end
     end
   end

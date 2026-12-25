@@ -31,6 +31,13 @@ module ConfigDirector
           list
         end
 
+        def self.target_values_in(wire_object, owner)
+          list_in(wire_object, "targetValues", owner).map do |wire_target_value|
+            Evaluation::ScalarText.of(wire_target_value) ||
+              raise(UnreadableDefinition, "#{owner} has a target value that is not text")
+          end
+        end
+
         def self.text_required_in(wire_object, field, owner)
           text = wire_object[field]
           raise UnreadableDefinition, "#{owner} has no #{field}" unless text.is_a?(String) && !text.empty?

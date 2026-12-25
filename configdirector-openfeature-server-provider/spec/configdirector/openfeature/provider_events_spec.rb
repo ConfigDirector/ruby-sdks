@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 require_relative "../../support/provider_over_the_scripted_sdk_server"
+require_relative "../../../../configdirector-server-sdk/spec/support/wire_prerequisites"
 
 RSpec.describe "The configuration-changed events of a ConfigDirector OpenFeature provider" do
+  include WirePrerequisites
+
   include_context "with a provider over the scripted SDK server"
 
   def configuration_changes_sent
@@ -34,6 +37,20 @@ RSpec.describe "The configuration-changed events of a ConfigDirector OpenFeature
 
     expect(changes.pop(timeout: 5)).to eq(
       provider_name: "ConfigDirectorProvider", flags_changed: %w[greeting farewell]
+    )
+  end
+
+  it "names the config that depends on a changed config after it" do
+    stream_request = register_over_a_stream_carrying(
+      provider_connecting_to_the_sdk_server, wire_config_requiring("new-checkout", "express-pay"),
+      wire_config("new-checkout", "off")
+    )
+    changes = configuration_changes_sent
+
+    stream_request.send_event(delta_payload_text(configs: [wire_config("new-checkout", "on")]))
+
+    expect(changes.pop(timeout: 5)).to eq(
+      provider_name: "ConfigDirectorProvider", flags_changed: %w[new-checkout express-pay]
     )
   end
 end
