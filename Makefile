@@ -1,5 +1,5 @@
 .PHONY: install hooks verify-ruby verify-lock format lint _lint test test-lowest test-release samples samples-local \
-	build release-check audit check-floor _check-floor check check-all clean profile profile-fork-per-job
+	build release-check audit audit-samples check-floor _check-floor check check-all clean profile profile-fork-per-job
 
 # Every gem with code that this repository publishes, each in a directory named after it. Narrow a target to one of
 # them with, for example, `make test GEMS=configdirector-server-sdk`.
@@ -13,7 +13,7 @@ BARE_NAME_GEM := configdirector
 PUBLISHED_GEMS := $(GEMS) $(BARE_NAME_GEM)
 
 # Sample applications, each a Bundler project under samples/<gem>/<framework> that names a released version of the
-# gem it shows, the way an application does. `install`, `verify-lock`, `format`, `lint`, `audit` and `clean` run on
+# gem it shows, the way an application does. `install`, `verify-lock`, `format`, `lint` and `clean` run on
 # each sample as well as on each gem; `SAMPLES=` leaves the samples out.
 SAMPLES := samples/configdirector-server-sdk/rails samples/configdirector-openfeature-server-provider/sinatra
 
@@ -158,10 +158,21 @@ release-check: build
 		status=$$?; rm -rf "$$gem_home"; [ "$$status" -eq 0 ] || exit "$$status"
 
 audit: install
-	@for project in $(PROJECTS); do \
-		printf '\n\033[1m==> audit %s\033[0m\n' "$$project"; \
-		(cd "$$project" && bundle exec bundle-audit check --update) || exit 1; \
+	@for gem in $(GEMS); do \
+		printf '\n\033[1m==> audit %s\033[0m\n' "$$gem"; \
+		(cd "$$gem" && bundle exec bundle-audit check --update) || exit 1; \
 	done
+
+# The same audit of each sample. A new advisory on a sample's dependency says nothing about the change being
+# pushed, so check-all leaves this out and the daily sample-audit workflow runs it. It audits every sample before
+# it fails, so one run lists everything there is to update.
+audit-samples: install
+	@failed=0; \
+	for sample in $(SAMPLES); do \
+		printf '\n\033[1m==> audit %s\033[0m\n' "$$sample"; \
+		(cd "$$sample" && bundle exec bundle-audit check --update) || failed=1; \
+	done; \
+	exit "$$failed"
 
 # The lint and the suite of each gem on its oldest supported Ruby line, in that line's official image, from a copy
 # of this working tree, so nothing installed for the local Ruby leaks in and nothing is written back. --pull always
@@ -183,7 +194,7 @@ _check-floor:
 # The fast loop while working.
 check: lint test
 
-# Everything CI runs. The pre-push hook calls this.
+# Everything CI runs on a push. The pre-push hook calls this.
 check-all: verify-ruby verify-lock lint test test-lowest test-release samples samples-local build audit check-floor
 	@printf '\n\033[1m✓ all checks passed\033[0m\n'
 

@@ -362,6 +362,82 @@ RSpec.describe "A client's configs with prerequisites" do
       expect(client.get_value("checkout-v2", "none")).to eq("on")
     end
 
+    it "check a prerequisite on a renamed config against the update that carried only its current key" do
+      client, stream_request = streaming_client_initialized_with(
+        full_payload_text(
+          configs: [
+            wire_config_requiring("new-checkout", "express-pay"),
+            wire_config("new-checkout", "off"),
+            wire_config("old-checkout", "off").merge("id" => "id-of-new-checkout")
+          ]
+        )
+      )
+      updates = updates_received_by(client)
+
+      stream_request.send_event(delta_payload_text(configs: [wire_config("new-checkout", "on")]))
+      updates.pop(timeout: 5)
+
+      expect(client.get_value("new-checkout", "none")).to eq("on")
+      expect(client.get_value("express-pay", "none")).to eq("on")
+    end
+
+    it "keep checking a renamed prerequisite config's newest definition after an update of another config" do
+      client, stream_request = streaming_client_initialized_with(
+        full_payload_text(
+          configs: [
+            wire_config_requiring("new-checkout", "express-pay"),
+            wire_config("new-checkout", "off"),
+            wire_config("old-checkout", "off").merge("id" => "id-of-new-checkout")
+          ]
+        )
+      )
+      updates = updates_received_by(client)
+
+      stream_request.send_event(delta_payload_text(configs: [wire_config("new-checkout", "on")]))
+      updates.pop(timeout: 5)
+      stream_request.send_event(delta_payload_text(configs: [wire_config("theme", "dark")]))
+      updates.pop(timeout: 5)
+
+      expect(client.get_value("express-pay", "none")).to eq("on")
+    end
+
+    it "keep serving the old key of a renamed config after an update that carries only its new key" do
+      client, stream_request = streaming_client_initialized_with(
+        full_payload_text(
+          configs: [
+            wire_config("old-checkout", "on").merge("id" => "id-of-new-checkout")
+          ]
+        )
+      )
+      updates = updates_received_by(client)
+
+      stream_request.send_event(delta_payload_text(configs: [wire_config("new-checkout", "on")]))
+      updates.pop(timeout: 5)
+
+      expect(client.get_value("new-checkout", "none")).to eq("on")
+      expect(client.get_value("old-checkout", "none")).to eq("on")
+    end
+
+    it "stop meeting a prerequisite once its config's key belongs to a config with another ID" do
+      client, stream_request = streaming_client_initialized_with(
+        full_payload_text(
+          configs: [
+            wire_config_requiring("new-checkout", "express-pay"),
+            wire_config("new-checkout", "on")
+          ]
+        )
+      )
+      updates = updates_received_by(client)
+
+      stream_request.send_event(
+        delta_payload_text(configs: [wire_config("new-checkout", "on").merge("id" => "id-of-another-config")])
+      )
+      updates.pop(timeout: 5)
+
+      expect(client.get_value("new-checkout", "none")).to eq("on")
+      expect(client.get_value("express-pay", "none")).to eq("not-met")
+    end
+
     it "list every config that depends on an updated config through a chain, after it" do
       update = update_received_when(
         [wire_config_requiring("express-pay", "gift-wrap"), wire_config_requiring("new-checkout", "express-pay"),

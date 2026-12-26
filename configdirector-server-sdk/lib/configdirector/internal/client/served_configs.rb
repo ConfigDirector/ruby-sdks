@@ -24,9 +24,7 @@ module ConfigDirector
 
           ServedConfigs.new(
             configs: configs_held,
-            targeting_rules_by_config_id: configs_held.each_value.to_h do |definition|
-              [definition.id, definition.targeting_rules]
-            end,
+            targeting_rules_by_config_id: newest_targeting_rules_by_config_id(configs_held, payload.configs),
             segments: payload.segments_held_after(segments), metadata: metadata
           )
         end
@@ -55,6 +53,15 @@ module ConfigDirector
         end
 
         private
+
+        def newest_targeting_rules_by_config_id(configs_held, configs_received)
+          config_ids_held = configs_held.each_value.map(&:id)
+          targeting_rules_received = configs_received.each_value.to_h do |definition|
+            [definition.id, definition.targeting_rules]
+          end
+
+          targeting_rules_by_config_id.slice(*config_ids_held).merge(targeting_rules_received)
+        end
 
         def keys_of_configs_using_any_segment_of(segment_ids)
           configs.select { |_config_key, definition| definition.uses_any_segment_of?(segment_ids) }.keys

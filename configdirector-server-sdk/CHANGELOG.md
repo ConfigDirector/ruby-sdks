@@ -17,7 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `prerequisite-not-met` and `default_value?` `false`. A not-met value that cannot be read as the class of the
   in-code default value returns the in-code default value with the reason any other such value gets, for example
   `type-mismatch`. A prerequisite is also not met when its config is not among the configs the SDK was sent, or when
-  checking it would evaluate a sixth config of a chain of prerequisites.
+  checking it would evaluate a sixth config of a chain of prerequisites. A prerequisite on a renamed config is checked
+  against the newest definition the SDK was sent for that config, under its current key or an old one.
 
   Checking a prerequisite is not an evaluation of the config it names: no `config_evaluated` event is emitted for
   that config, and ConfigDirector counts no evaluation of it. The evaluation ConfigDirector receives for the config

@@ -52,9 +52,10 @@ your `PATH`.
 | `make samples` | The samples' suites against the released gems their locks name |
 | `make samples-local` | The same suites against the gems in this working tree |
 | `make build` | Builds each gem into `dist/` and checks [what it holds](#what-a-gem-ships) |
-| `make audit` | `bundle-audit` against each lock |
+| `make audit` | `bundle-audit` against each gem's lock |
 | `make check-floor` | Lint and tests on each gem's oldest Ruby line, in Docker |
 | `make check-all` | Everything above that is a check |
+| `make audit-samples` | `bundle-audit` against each sample's lock. The `sample-audit` workflow runs it once a day, and neither a push nor `make check-all` does, so a new advisory on a sample's dependency never blocks a push |
 | `make profile` | A measurement, not a check: see [profiling/README.md](profiling/README.md) |
 
 - **One gem:** `make test GEMS=configdirector-server-sdk`. **Without the samples:** add `SAMPLES=`.

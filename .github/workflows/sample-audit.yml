@@ -1,0 +1,30 @@
+name: sample-audit
+
+# Kept off the push path: a new advisory on a sample's dependency says nothing about the change being pushed. A
+# failed run lists every sample dependency to update.
+on:
+  schedule:
+    - cron: "41 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  audit-samples:
+    name: Audit the sample apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        with:
+          ruby-version: "4.0"
+
+      - run: make verify-ruby
+      - run: make audit-samples
